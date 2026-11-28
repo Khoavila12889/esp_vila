@@ -1,0 +1,1084 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Freenove ESP32-S3 UI Studio — Chỉnh Màu, Icon & Build/Nạp Firmware</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --panel: #111827;
+    --panel-2: #172033;
+    --border: #243047;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --green: #22c55e;
+    --red: #ef4444;
+    --amber: #f59e0b;
+    --violet: #a855f7;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Header toolbar */
+  header {
+    position: sticky; top: 0; z-index: 50;
+    background: rgba(17, 24, 39, 0.95);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border);
+    padding: 10px 16px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand h1 { margin: 0; font-size: 16px; font-weight: 700; }
+  .badge {
+    font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px;
+    background: #1e293b; color: var(--muted); border: 1px solid var(--border);
+  }
+  .badge.ok { background: rgba(34,197,94,0.15); color: #4ade80; border-color: rgba(34,197,94,0.35); }
+  .badge.run { background: rgba(245,158,11,0.18); color: #fbbf24; border-color: rgba(245,158,11,0.4); }
+  .badge.err { background: rgba(239,68,68,0.18); color: #f87171; border-color: rgba(239,68,68,0.4); }
+
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  select, input[type="text"], input[type="number"] {
+    background: #0f172a; color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 6px 9px; font-size: 12px; outline: none;
+  }
+  select:focus, input[type="text"]:focus { border-color: var(--accent); }
+  button {
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-size: 12px; font-weight: 600;
+    cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px;
+    transition: all 0.12s ease;
+  }
+  button:hover:not(:disabled) { background: #22304d; border-color: #3b4f75; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  button.primary:hover:not(:disabled) { background: #0369a1; }
+  button.hero { background: linear-gradient(135deg, #16a34a, #0284c7); border-color: #38bdf8; color: #fff; }
+  button.hero:hover:not(:disabled) { filter: brightness(1.1); }
+  button.danger { background: rgba(239,68,68,0.18); border-color: rgba(239,68,68,0.5); color: #fca5a5; }
+  button.danger:hover:not(:disabled) { background: rgba(239,68,68,0.32); }
+
+  /* Main layout */
+  .workspace {
+    display: grid;
+    grid-template-columns: minmax(520px, 1.05fr) minmax(420px, 1fr);
+    gap: 16px;
+    padding: 16px;
+    flex: 1;
+    max-width: 1560px;
+    width: 100%;
+    margin: 0 auto;
+  }
+  @media (max-width: 1020px) {
+    .workspace { grid-template-columns: 1fr; }
+  }
+  .col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 14px;
+  }
+  .card-title {
+    font-size: 13px; font-weight: 700; color: #cbd5e1;
+    margin: 0 0 10px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+
+  /* Preview bezel & 320x240 LCD */
+  .preview-stage { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  .bezel {
+    background: #14171f;
+    padding: 14px 18px;
+    border-radius: 18px;
+    border: 2px solid #2b3242;
+    box-shadow: 0 18px 40px rgba(0,0,0,0.55);
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
+  }
+  .lcd-wrap {
+    width: 480px; height: 360px;
+    position: relative; border-radius: 6px; overflow: hidden;
+    box-shadow: 0 0 0 2px #000;
+  }
+  .lcd {
+    width: 320px; height: 240px;
+    transform: scale(1.5); transform-origin: top left;
+    position: relative; overflow: hidden;
+    background: var(--screen-bg); color: var(--txt-1);
+    user-select: none;
+  }
+  .top-bar {
+    position: absolute; left: 0; top: 0; width: 320px; height: 28px;
+    background: var(--top-bar-bg);
+    padding: 0 4px 0 8px; display: flex; align-items: center; justify-content: space-between; font-size: 13px;
+  }
+  .left-grp, .right-grp { display: flex; align-items: center; gap: 5px; z-index: 2; }
+  .state-dot { width: 8px; height: 8px; border-radius: 0; background: var(--state-accent); }
+  .status-center {
+    position: absolute; left: 66px; top: 0; width: 168px; height: 28px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .bat-pct { font-size: 11px; color: var(--txt-2); }
+  .top-settings-btn {
+    width: 28px; height: 24px; border-radius: var(--card-radius);
+    border: 1px solid var(--card-border); background: var(--btn-bg); color: var(--txt-1);
+    font-size: 13px; padding: 0; display: flex; align-items: center; justify-content: center; cursor: pointer;
+  }
+  .grass-stripe {
+    position: absolute; left: 0; top: 28px; width: 320px; height: 3px;
+    background: var(--primary-accent);
+  }
+  .stage {
+    position: absolute; left: 0; top: 31px; width: 320px; height: 200px;
+    background: transparent; cursor: pointer;
+  }
+  .clock-panel { position: absolute; left: 14px; top: 10px; width: 202px; height: 184px; }
+  .clock-row { display: flex; align-items: baseline; gap: 4px; padding: 32px 0 0 0; }
+  .clock-hm { font-size: 32px; font-weight: 700; line-height: 1.05; letter-spacing: 2px; color: var(--txt-1); }
+  .clock-sec { font-size: 13px; font-weight: 700; color: var(--primary-accent); }
+  .clock-date { padding: 14px 0 0 0; font-size: 14px; color: var(--txt-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .clock-meta { padding: 18px 0 0 0; font-size: 12px; color: var(--txt-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .avatar-frame {
+    position: absolute; border-radius: var(--card-radius);
+    border: 3px solid var(--state-accent);
+    background: var(--card-bg);
+    display: flex; align-items: center; justify-content: center;
+    transition: all 0.12s ease; font-size: 40px;
+  }
+  .avatar-frame.active-border { border-width: 4px; }
+  .avatar-hint {
+    position: absolute; text-align: center; font-size: 13px; color: var(--txt-2);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .subtitle-card {
+    position: absolute; left: 8px; top: 167px; width: 304px; height: 62px;
+    border-radius: var(--card-radius); border-left: 4px solid var(--primary-accent);
+    background: var(--asst-tint); padding: 5px 8px 5px 10px;
+    font-size: 13px; line-height: 1.3; overflow-y: auto; display: none;
+  }
+  .subtitle-card.show { display: block; }
+  .subtitle-card.user { background: var(--user-tint); border-left-color: var(--user-accent); }
+  .subtitle-card.system { background: var(--sys-tint); border-left-color: var(--sys-accent); }
+  .xp-bar-bg {
+    position: absolute; left: 8px; top: 233px; width: 304px; height: 5px;
+    background: var(--top-bar-bg); border: 1px solid var(--card-border);
+  }
+  .xp-bar-fill {
+    height: 100%; background: var(--state-accent); transition: width 0.2s ease, background 0.2s ease;
+  }
+  .overlay {
+    position: absolute; inset: 0; background: rgba(0,0,0,0.78);
+    display: none; align-items: center; justify-content: center; z-index: 10;
+  }
+  .overlay.open { display: flex; }
+  .settings-card {
+    width: 304px; height: 226px; background: var(--card-bg);
+    border: 2px solid var(--card-border); border-radius: var(--card-radius);
+    padding: 6px 10px; display: flex; flex-direction: column; justify-content: space-between; font-size: 12px;
+  }
+  .s-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .s-title { font-weight: 700; font-size: 14px; }
+  .s-close { width: 32px; height: 24px; border-radius: var(--card-radius); border: 2px solid var(--card-border); background: var(--btn-bg); color: var(--txt-1); padding: 0; justify-content: center; }
+  .s-slider { flex: 1; accent-color: var(--primary-accent); }
+  .s-val { width: 36px; text-align: right; }
+  .swatches { display: flex; gap: 11px; align-items: center; }
+  .swatch { width: 22px; height: 22px; border-radius: var(--card-radius); cursor: pointer; border: 1px solid var(--card-border); }
+  .swatch.selected { border: 3px solid var(--txt-1); }
+  .s-act { height: 28px; border-radius: var(--card-radius); background: var(--btn-bg); font-size: 12px; font-weight: 600; justify-content: center; padding: 0; }
+  .s-wifi { width: 138px; border: 2px solid var(--primary-accent); color: var(--primary-accent); }
+  .s-reboot { width: 134px; border: 2px solid var(--err-accent); color: var(--err-accent); }
+  .s-footer { text-align: center; font-size: 11px; color: var(--txt-2); }
+
+  .sim-pills { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+  .sim-pills button.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
+
+  /* Terminal */
+  .terminal {
+    background: #060913;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px;
+    height: 230px;
+    overflow-y: auto;
+    font-family: Consolas, "Cascadia Code", monospace;
+    font-size: 12px;
+    line-height: 1.45;
+    color: #cbd5e1;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  /* Inspector tabs */
+  .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+  .tabs button { flex: 1; justify-content: center; padding: 8px; }
+  .tabs button.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  .tab-pane { display: none; flex-direction: column; gap: 12px; max-height: 615px; overflow-y: auto; padding-right: 4px; }
+  .tab-pane.active { display: flex; }
+
+  .sec { background: #0f172a; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+  .sec h3 { margin: 0 0 9px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--accent); }
+
+  .preset-bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .preset-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 10px; border-radius: 999px; font-size: 12px;
+    background: #172033; border: 1px solid var(--border); cursor: pointer;
+  }
+  .preset-pill.active { border-color: #fff; background: #22304d; }
+  .preset-dot { width: 14px; height: 14px; border-radius: 50%; }
+
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .color-input { display: flex; align-items: center; gap: 6px; }
+  .color-input input[type="color"] {
+    width: 32px; height: 28px; padding: 0; border: 1px solid var(--border);
+    border-radius: 6px; background: none; cursor: pointer;
+  }
+  .color-input input[type="text"] { flex: 1; font-family: Consolas, monospace; width: 82px; }
+
+  .icon-row {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.05);
+  }
+  .icon-row:last-child { border-bottom: none; }
+  .icon-picker-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+    gap: 6px; margin-top: 8px;
+  }
+  .icon-tile {
+    background: #172033; border: 1px solid var(--border); border-radius: 8px;
+    padding: 6px 4px; text-align: center; cursor: pointer; font-size: 11px; color: var(--muted);
+    display: flex; flex-direction: column; align-items: center; gap: 2px;
+  }
+  .icon-tile span.g { font-size: 18px; color: var(--text); }
+  .icon-tile.active { border-color: var(--accent); background: rgba(56,189,248,0.18); color: #fff; }
+
+  .check-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 5px 0; font-size: 13px;
+  }
+  .range-row { display: flex; align-items: center; gap: 8px; }
+  .range-row input { flex: 1; accent-color: var(--accent); }
+
+  .toast {
+    position: fixed; right: 20px; bottom: 20px; z-index: 100;
+    background: #0f172a; border: 1px solid var(--accent); color: #fff;
+    padding: 10px 16px; border-radius: 10px; font-size: 13px; font-weight: 600;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+    opacity: 0; transform: translateY(10px); pointer-events: none;
+    transition: all 0.2s ease;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <h1>🎛 Freenove ESP32-S3 UI Studio</h1>
+    <span id="idfBadge" class="badge">ESP-IDF...</span>
+    <span id="jobBadge" class="badge">Rảnh</span>
+  </div>
+  <div class="toolbar">
+    <select id="portSelect" title="Chọn cổng COM"></select>
+    <button onclick="loadPorts()" title="Quét lại cổng COM">🔄</button>
+    <select id="langSelect" title="Ngôn ngữ firmware">
+      <option value="vi-VN">Tiếng Việt (vi-VN)</option>
+      <option value="en-US">English (en-US)</option>
+      <option value="zh-CN">中文 (zh-CN)</option>
+    </select>
+    <button class="primary" onclick="saveConfig()">💾 Lưu vào Code</button>
+    <button id="btnBuildFast" onclick="runAction('build_fast', true)">🔨 Build nhanh</button>
+    <button id="btnBuildFlash" class="hero" onclick="runAction('build_and_flash', true)">⚡ Lưu + Build + Nạp</button>
+    <button id="btnFlash" onclick="runAction('flash', false)">📡 Nạp COM</button>
+    <button id="btnMonitor" onclick="runAction('monitor', false)">📺 Log COM</button>
+    <button id="btnStop" class="danger" onclick="stopJob()" disabled>⏹ Dừng</button>
+  </div>
+</header>
+
+<div class="workspace">
+  <!-- LEFT COLUMN: Live 320x240 Preview + Terminal -->
+  <div class="col">
+    <div class="card preview-stage">
+      <div class="card-title" style="width:100%;">
+        <span>📺 Xem trước trực tiếp 320 × 240 (Chạm thử được)</span>
+        <span style="font-size:11px; color:var(--muted); font-weight:500;">freenove_ui_config.h</span>
+      </div>
+
+      <div class="bezel">
+        <div class="lcd-wrap">
+          <div id="lcd" class="lcd">
+            <div class="top-bar">
+              <div class="left-grp"><span>📶</span><div class="state-dot"></div></div>
+              <div id="pStatus" class="status-center">14:40</div>
+              <div class="right-grp">
+                <span id="pTopMute" style="display:none;">🔇</span>
+                <span>🔋</span><span class="bat-pct">88%</span>
+                <button id="pBtnSettings" class="top-settings-btn" title="Menu Cài đặt">⚙</button>
+              </div>
+            </div>
+            <div class="grass-stripe"></div>
+
+            <div id="pStage" class="stage" title="Chạm bất kỳ đâu để trò chuyện">
+              <div id="pClockPanel" class="clock-panel">
+                <div class="clock-row">
+                  <div id="pClockHM" class="clock-hm">14:40</div>
+                  <div id="pClockSec" class="clock-sec">:00</div>
+                </div>
+                <div id="pClockDate" class="clock-date">Thứ 7, 28/11/2026</div>
+                <div id="pClockMeta" class="clock-meta">📶 atpham  |  🔊 70%</div>
+              </div>
+
+              <div id="pAvatarFrame" class="avatar-frame"><span id="pEmoji">🤖</span></div>
+              <div id="pAvatarHint" class="avatar-hint">Chạm để nói</div>
+            </div>
+
+            <div id="pSubtitle" class="subtitle-card"></div>
+
+            <div class="xp-bar-bg">
+              <div id="pXpFill" class="xp-bar-fill" style="width:88%;"></div>
+            </div>
+
+            <div id="pOverlay" class="overlay">
+              <div class="settings-card" onclick="event.stopPropagation()">
+                <div class="s-row">
+                  <div id="pSetTitle" class="s-title">Menu Cài đặt</div>
+                  <button id="pSetClose" class="s-close">✕</button>
+                </div>
+                <div class="s-row">
+                  <span id="pVolIcon">🔊</span>
+                  <input id="pVolSlider" class="s-slider" type="range" min="0" max="100" value="70" />
+                  <span id="pVolVal" class="s-val">70%</span>
+                </div>
+                <div class="s-row">
+                  <span id="pBrIcon">☀</span>
+                  <input id="pBrSlider" class="s-slider" type="range" min="10" max="100" value="100" />
+                  <span id="pBrVal" class="s-val">100%</span>
+                </div>
+                <div class="s-row">
+                  <span id="pColorLabel">Khối màu</span>
+                  <div id="pSwatches" class="swatches"></div>
+                </div>
+                <div class="s-row">
+                  <label><input id="pSwDark" type="checkbox" checked /> <span id="pDarkLbl">Nền tối</span></label>
+                  <label><input id="pSwSub" type="checkbox" checked /> <span id="pSubLbl">Khung chat</span></label>
+                </div>
+                <div class="s-row">
+                  <button id="pWifiBtn" class="s-act s-wifi">Cài Wi-Fi</button>
+                  <button id="pRebootBtn" class="s-act s-reboot">Khởi động</button>
+                </div>
+                <div class="s-footer">atpham | 192.168.2.215 | 38C | 141KB</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="sim-pills">
+        <button id="simIdle" class="active" onclick="setPreviewState('idle')">Đồng hồ chờ</button>
+        <button id="simListen" onclick="setPreviewState('listening')">Đang nghe</button>
+        <button id="simSpeak" onclick="setPreviewState('speaking')">Đang nói</button>
+        <button id="simWifi" onclick="setPreviewState('wifi')">Cấu hình Wi-Fi</button>
+        <button onclick="togglePreviewOverlay()">Popup Cài đặt</button>
+        <button onclick="togglePreviewDark()">Đổi Tối / Sáng</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>💻 Terminal Build / Flash / Serial Log</span>
+        <div style="display:flex; gap:6px;">
+          <button style="padding:4px 8px; font-size:11px;" onclick="runAction('build_full', true)">Build đầy đủ (build.py)</button>
+          <button style="padding:4px 8px; font-size:11px;" onclick="runAction('clean', false)">Fullclean</button>
+          <button style="padding:4px 8px; font-size:11px;" onclick="clearTerminal()">Xóa log</button>
+        </div>
+      </div>
+      <div id="terminal" class="terminal">[UI Studio] Sẵn sàng. Chỉnh màu/icon bên phải rồi bấm "⚡ Lưu + Build + Nạp" để cập nhật lên ESP32-S3!</div>
+    </div>
+  </div>
+
+  <!-- RIGHT COLUMN: Inspector -->
+  <div class="col">
+    <div class="card" style="flex:1;">
+      <div class="tabs">
+        <button class="active" onclick="switchTab('colors', this)">🎨 Màu sắc</button>
+        <button onclick="switchTab('icons', this)">✨ Icon & Chữ</button>
+        <button onclick="switchTab('layout', this)">📐 Bố cục & Cảm ứng</button>
+      </div>
+
+      <!-- TAB 1: COLORS -->
+      <div id="tab-colors" class="tab-pane active">
+        <div class="sec">
+          <h3>1. Chỉnh 6 bộ màu chủ đạo (Preset)</h3>
+          <div id="presetBar" class="preset-bar"></div>
+          <div class="field" style="margin-bottom:8px;">
+            <span>Tên bộ màu đang chọn</span>
+            <input id="presetName" type="text" oninput="updatePresetField('name', this.value)" />
+          </div>
+          <div id="presetColorsGrid" class="grid-2"></div>
+        </div>
+
+        <div class="sec">
+          <h3>2. Màu trạng thái hoạt động</h3>
+          <div id="stateColorsGrid" class="grid-2"></div>
+        </div>
+
+        <div class="sec">
+          <h3>3. Màu chữ & nền chế độ Sáng / Tối</h3>
+          <div id="surfaceColorsGrid" class="grid-2"></div>
+        </div>
+      </div>
+
+      <!-- TAB 2: ICONS & LABELS -->
+      <div id="tab-icons" class="tab-pane">
+        <div class="sec">
+          <h3>1. Chọn Icon (Material Symbols 20px / 30px)</h3>
+          <div id="iconSlots"></div>
+          <div id="iconPaletteWrap" style="margin-top:10px; display:none;">
+            <div style="font-size:12px; color:var(--accent); font-weight:600;" id="iconPaletteTitle"></div>
+            <div id="iconPaletteGrid" class="icon-picker-grid"></div>
+          </div>
+        </div>
+
+        <div class="sec">
+          <h3>2. Chỉnh chữ tiếng Việt trên nút & màn hình</h3>
+          <div id="labelsGrid" class="grid-2"></div>
+        </div>
+      </div>
+
+      <!-- TAB 3: LAYOUT & TOUCH -->
+      <div id="tab-layout" class="tab-pane">
+        <div class="sec">
+          <h3>1. Cấu hình mặc định & Đồng hồ chờ</h3>
+          <div class="check-row">
+            <span>Mặc định giao diện Nền tối (khi boot lần đầu)</span>
+            <input id="bDefaultDark" type="checkbox" onchange="cfg.behavior.default_dark=this.checked; previewDark=this.checked; renderPreview();" />
+          </div>
+          <div class="check-row">
+            <span>Bộ màu mặc định (0–5)</span>
+            <select id="bDefaultPreset" onchange="cfg.behavior.default_color_preset=Number(this.value); previewPreset=Number(this.value); renderPreview();"></select>
+          </div>
+          <div class="check-row">
+            <span>Bật màn hình đồng hồ chờ khi rảnh</span>
+            <input id="bStandbyClock" type="checkbox" onchange="cfg.behavior.enable_standby_clock=this.checked; renderPreview();" />
+          </div>
+          <div class="check-row">
+            <span>Hiển thị giây (:SS) cạnh đồng hồ</span>
+            <input id="bShowSeconds" type="checkbox" onchange="cfg.behavior.show_clock_seconds=this.checked; renderPreview();" />
+          </div>
+          <div class="field" style="margin-top:8px;">
+            <span>Cỡ khung Voxel Avatar khi trò chuyện: <b id="vAvActive">94</b>px</span>
+            <div class="range-row"><input id="bAvActive" type="range" min="64" max="108" oninput="cfg.behavior.avatar_active_size=Number(this.value); document.getElementById('vAvActive').textContent=this.value; renderPreview();" /></div>
+          </div>
+          <div class="field" style="margin-top:8px;">
+            <span>Cỡ khung Voxel Avatar khi đồng hồ chờ: <b id="vAvStandby">78</b>px</span>
+            <div class="range-row"><input id="bAvStandby" type="range" min="56" max="92" oninput="cfg.behavior.avatar_standby_size=Number(this.value); document.getElementById('vAvStandby').textContent=this.value; renderPreview();" /></div>
+          </div>
+          <div class="field" style="margin-top:8px;">
+            <span>Bo góc khối Voxel (0px = chuẩn Minecraft): <b id="vRadius">0</b>px</span>
+            <div class="range-row"><input id="bRadius" type="range" min="0" max="16" oninput="cfg.behavior.card_radius=Number(this.value); document.getElementById('vRadius').textContent=this.value; renderPreview();" /></div>
+          </div>
+        </div>
+
+        <div class="sec">
+          <h3>2. Độ nhạy Mic & Chiều cảm ứng (Audio & Touch)</h3>
+          <div class="check-row">
+            <span>Độ nhạy Mic phần cứng ES8311 (Mic Gain)</span>
+            <select id="aMicGain" onchange="cfg.audio.mic_gain_db=Number(this.value);">
+              <option value="24">24 dB (Rất gần / Ít ồn)</option>
+              <option value="30">30 dB (Mặc định gốc)</option>
+              <option value="36">36 dB (Khuyên dùng - Nhạy 2x)</option>
+              <option value="42">42 dB (Tối đa - Nói từ xa)</option>
+            </select>
+          </div>
+          <p style="margin:6px 0 8px; font-size:12px; color:var(--muted);">
+            Nếu chạm trên màn hình ESP bị ngược trái/phải hoặc trên/dưới, bật/tắt các công tắc dưới rồi bấm <b>Lưu + Build + Nạp</b>.
+          </p>
+          <div class="check-row"><span>Hoán đổi trục X ↔ Y (Swap XY)</span><input id="tSwapXY" type="checkbox" onchange="cfg.touch.swap_xy=this.checked;" /></div>
+          <div class="check-row"><span>Đảo chiều ngang (Mirror X)</span><input id="tMirrorX" type="checkbox" onchange="cfg.touch.mirror_x=this.checked;" /></div>
+          <div class="check-row"><span>Đảo chiều dọc (Mirror Y)</span><input id="tMirrorY" type="checkbox" onchange="cfg.touch.mirror_y=this.checked;" /></div>
+        </div>
+
+        <div class="sec" style="display:flex; justify-content:space-between; align-items:center;">
+          <span style="font-size:12px; color:var(--muted);">Đặt lại toàn bộ màu sắc, icon & nhãn về mặc định</span>
+          <button class="danger" onclick="resetDefaults()">↺ Khôi phục mặc định</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+let cfg = null;
+let iconCatalog = [];
+let iconGlyphMap = {};
+let activePresetEdit = 0;
+let activeIconSlot = null;
+
+// Preview simulation state
+let previewState = 'idle';
+let previewDark = true;
+let previewPreset = 0;
+let previewVol = 70;
+let previewLastVol = 70;
+let previewShowSub = true;
+let previewOverlayOpen = false;
+let jobRunning = false;
+
+const weekdays = ['Chủ nhật','Thứ 2','Thứ 3','Thứ 4','Thứ 5','Thứ 6','Thứ 7'];
+
+const PRESET_COLOR_FIELDS = [
+  ['dark_accent', 'Màu nhấn (Tối)'],
+  ['light_accent', 'Màu nhấn (Sáng)'],
+  ['dark_screen_bg', 'Nền màn hình'],
+  ['dark_top_bg', 'Nền thanh trên'],
+  ['dark_card_bg', 'Nền thẻ chính'],
+  ['dark_border', 'Viền thẻ / nút'],
+  ['dark_btn_bg', 'Nền nút Dock'],
+  ['dark_btn_pressed', 'Nút khi chạm'],
+  ['dark_chip_bg', 'Nền thẻ thông tin'],
+];
+
+const STATE_COLOR_FIELDS = [
+  ['listening_dark', 'Đang nghe (Tối)'],
+  ['listening_light', 'Đang nghe (Sáng)'],
+  ['speaking_dark', 'Đang nói (Tối)'],
+  ['speaking_light', 'Đang nói (Sáng)'],
+  ['connecting_dark', 'Kết nối (Tối)'],
+  ['connecting_light', 'Kết nối (Sáng)'],
+  ['wifi_dark', 'Wi-Fi (Tối)'],
+  ['wifi_light', 'Wi-Fi (Sáng)'],
+  ['error_dark', 'Lỗi / Khởi động (Tối)'],
+  ['error_light', 'Lỗi (Sáng)'],
+];
+
+const SURFACE_COLOR_FIELDS = [
+  ['dark_text_primary', 'Chữ chính (Tối)'],
+  ['dark_text_secondary', 'Chữ phụ (Tối)'],
+  ['light_screen_bg', 'Nền màn hình (Sáng)'],
+  ['light_top_bg', 'Nền thanh trên (Sáng)'],
+  ['light_card_bg', 'Nền thẻ (Sáng)'],
+  ['light_card_border', 'Viền thẻ (Sáng)'],
+  ['light_chip_bg', 'Nền chip (Sáng)'],
+  ['light_text_primary', 'Chữ chính (Sáng)'],
+  ['light_text_secondary', 'Chữ phụ (Sáng)'],
+];
+
+const ICON_SLOTS = [
+  ['boot_avatar', 'Avatar mặc định (khởi động)'],
+  ['mute_off', 'Nút Loa đang bật'],
+  ['mute_on', 'Nút Loa tắt tiếng'],
+  ['settings', 'Nút Cài đặt (Dock)'],
+  ['brightness', 'Icon Độ sáng (Popup)'],
+  ['close', 'Nút Đóng Popup'],
+];
+
+const LABEL_FIELDS = [
+  ['talk_idle', 'Nút thoại (Chờ)'],
+  ['talk_listening', 'Nút thoại (Đang nghe)'],
+  ['talk_speaking', 'Nút thoại (Đang nói)'],
+  ['talk_connecting', 'Nút thoại (Kết nối)'],
+  ['talk_wifi', 'Nút thoại (Wi-Fi)'],
+  ['theme_dark', 'Nút giao diện (Tối)'],
+  ['theme_light', 'Nút giao diện (Sáng)'],
+  ['hint_standby', 'Gợi ý dưới Avatar (Chờ)'],
+  ['hint_idle', 'Gợi ý (Chế độ thường)'],
+  ['hint_listening', 'Gợi ý (Đang nghe)'],
+  ['hint_speaking', 'Gợi ý (Đang nói)'],
+  ['hint_wifi', 'Gợi ý (Wi-Fi)'],
+  ['settings_title', 'Tiêu đề Popup cài đặt'],
+  ['color_row', 'Nhãn hàng Màu'],
+  ['dark_switch', 'Nhãn công tắc Tối'],
+  ['subtitle_switch', 'Nhãn công tắc Phụ đề'],
+  ['wifi_btn', 'Nút Cài Wi-Fi'],
+  ['reboot_btn', 'Nút Khởi động lại'],
+];
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(window._toastT);
+  window._toastT = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+function switchTab(name, btn) {
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+  btn.classList.add('active');
+  document.getElementById('tab-' + name).classList.add('active');
+}
+
+function buildColorPicker(label, value, onChange) {
+  const wrap = document.createElement('div');
+  wrap.className = 'field';
+  wrap.innerHTML = `<span>${label}</span>`;
+  const row = document.createElement('div');
+  row.className = 'color-input';
+  const cIn = document.createElement('input');
+  cIn.type = 'color';
+  cIn.value = value;
+  const tIn = document.createElement('input');
+  tIn.type = 'text';
+  tIn.value = value.toUpperCase();
+  cIn.oninput = () => { tIn.value = cIn.value.toUpperCase(); onChange(cIn.value.toUpperCase()); };
+  tIn.oninput = () => {
+    const v = tIn.value.trim();
+    if (/^#[0-9A-Fa-f]{6}$/.test(v)) { cIn.value = v; onChange(v.toUpperCase()); }
+  };
+  row.append(cIn, tIn);
+  wrap.appendChild(row);
+  return wrap;
+}
+
+function renderInspector() {
+  // Preset selector pills
+  const pbar = document.getElementById('presetBar');
+  pbar.innerHTML = '';
+  cfg.presets.forEach((p, i) => {
+    const pill = document.createElement('div');
+    pill.className = 'preset-pill' + (i === activePresetEdit ? ' active' : '');
+    pill.innerHTML = `<span class="preset-dot" style="background:${p.dark_accent}"></span><span>${i + 1}. ${p.name}</span>`;
+    pill.onclick = () => { activePresetEdit = i; previewPreset = i; renderInspector(); renderPreview(); };
+    pbar.appendChild(pill);
+  });
+
+  const curP = cfg.presets[activePresetEdit];
+  document.getElementById('presetName').value = curP.name;
+  const pGrid = document.getElementById('presetColorsGrid');
+  pGrid.innerHTML = '';
+  PRESET_COLOR_FIELDS.forEach(([key, lbl]) => {
+    pGrid.appendChild(buildColorPicker(lbl, curP[key], (val) => {
+      curP[key] = val;
+      if (key === 'dark_accent') renderPresetDotsOnly();
+      renderPreview();
+    }));
+  });
+
+  const sGrid = document.getElementById('stateColorsGrid');
+  sGrid.innerHTML = '';
+  STATE_COLOR_FIELDS.forEach(([key, lbl]) => {
+    sGrid.appendChild(buildColorPicker(lbl, cfg.state_colors[key], (val) => {
+      cfg.state_colors[key] = val; renderPreview();
+    }));
+  });
+
+  const sfGrid = document.getElementById('surfaceColorsGrid');
+  sfGrid.innerHTML = '';
+  SURFACE_COLOR_FIELDS.forEach(([key, lbl]) => {
+    sfGrid.appendChild(buildColorPicker(lbl, cfg.surfaces[key], (val) => {
+      cfg.surfaces[key] = val; renderPreview();
+    }));
+  });
+
+  // Icons tab
+  const iSlots = document.getElementById('iconSlots');
+  iSlots.innerHTML = '';
+  ICON_SLOTS.forEach(([key, lbl]) => {
+    const curMacro = cfg.icons[key];
+    const item = iconCatalog.find(x => x.macro === curMacro) || { glyph: '?', label: curMacro };
+    const row = document.createElement('div');
+    row.className = 'icon-row';
+    row.innerHTML = `<div><div style="font-size:13px;font-weight:600;">${lbl}</div><div style="font-size:11px;color:var(--muted);">${curMacro}</div></div>`;
+    const btn = document.createElement('button');
+    btn.innerHTML = `<span style="font-size:16px;">${item.glyph}</span> ${item.label}`;
+    btn.onclick = () => openIconPalette(key, lbl);
+    row.appendChild(btn);
+    iSlots.appendChild(row);
+  });
+  if (activeIconSlot) openIconPalette(activeIconSlot.key, activeIconSlot.lbl);
+
+  // Labels tab
+  const lGrid = document.getElementById('labelsGrid');
+  lGrid.innerHTML = '';
+  LABEL_FIELDS.forEach(([key, lbl]) => {
+    const f = document.createElement('div');
+    f.className = 'field';
+    f.innerHTML = `<span>${lbl}</span>`;
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.value = cfg.labels[key];
+    inp.oninput = () => { cfg.labels[key] = inp.value; renderPreview(); };
+    f.appendChild(inp);
+    lGrid.appendChild(f);
+  });
+
+  // Layout & Touch tab
+  document.getElementById('bDefaultDark').checked = cfg.behavior.default_dark;
+  const selDef = document.getElementById('bDefaultPreset');
+  selDef.innerHTML = '';
+  cfg.presets.forEach((p, i) => {
+    const opt = document.createElement('option');
+    opt.value = i; opt.textContent = `${i}: ${p.name}`;
+    if (i === cfg.behavior.default_color_preset) opt.selected = true;
+    selDef.appendChild(opt);
+  });
+  document.getElementById('bStandbyClock').checked = cfg.behavior.enable_standby_clock;
+  document.getElementById('bShowSeconds').checked = cfg.behavior.show_clock_seconds;
+  document.getElementById('bAvActive').value = cfg.behavior.avatar_active_size;
+  document.getElementById('vAvActive').textContent = cfg.behavior.avatar_active_size;
+  document.getElementById('bAvStandby').value = cfg.behavior.avatar_standby_size;
+  document.getElementById('vAvStandby').textContent = cfg.behavior.avatar_standby_size;
+  document.getElementById('bRadius').value = cfg.behavior.card_radius;
+  document.getElementById('vRadius').textContent = cfg.behavior.card_radius;
+
+  document.getElementById('aMicGain').value = String((cfg.audio && cfg.audio.mic_gain_db) || 36);
+  document.getElementById('tSwapXY').checked = cfg.touch.swap_xy;
+  document.getElementById('tMirrorX').checked = cfg.touch.mirror_x;
+  document.getElementById('tMirrorY').checked = cfg.touch.mirror_y;
+}
+
+function renderPresetDotsOnly() {
+  const dots = document.querySelectorAll('#presetBar .preset-dot');
+  cfg.presets.forEach((p, i) => { if (dots[i]) dots[i].style.background = p.dark_accent; });
+}
+
+function updatePresetField(field, val) {
+  cfg.presets[activePresetEdit][field] = val;
+  renderInspector();
+}
+
+function openIconPalette(key, lbl) {
+  activeIconSlot = { key, lbl };
+  document.getElementById('iconPaletteWrap').style.display = 'block';
+  document.getElementById('iconPaletteTitle').textContent = `Chọn icon cho: ${lbl}`;
+  const grid = document.getElementById('iconPaletteGrid');
+  grid.innerHTML = '';
+  iconCatalog.forEach(item => {
+    const tile = document.createElement('div');
+    tile.className = 'icon-tile' + (cfg.icons[key] === item.macro ? ' active' : '');
+    tile.innerHTML = `<span class="g">${item.glyph}</span><span>${item.label}</span>`;
+    tile.onclick = () => {
+      cfg.icons[key] = item.macro;
+      renderInspector();
+      renderPreview();
+    };
+    grid.appendChild(tile);
+  });
+}
+
+function glyphOf(macro) { return iconGlyphMap[macro] || '●'; }
+
+function renderPreview() {
+  if (!cfg) return;
+  const lcd = document.getElementById('lcd');
+  const p = cfg.presets[previewPreset] || cfg.presets[0];
+  const sc = cfg.state_colors;
+  const sf = cfg.surfaces;
+  const lb = cfg.labels;
+  const ic = cfg.icons;
+  const b = cfg.behavior;
+
+  const primaryAcc = previewDark ? p.dark_accent : p.light_accent;
+  let stateAcc = primaryAcc;
+  if (previewState === 'listening') stateAcc = previewDark ? sc.listening_dark : sc.listening_light;
+  else if (previewState === 'speaking') stateAcc = previewDark ? sc.speaking_dark : sc.speaking_light;
+  else if (previewState === 'wifi') stateAcc = previewDark ? sc.wifi_dark : sc.wifi_light;
+
+  lcd.style.setProperty('--screen-bg', previewDark ? p.dark_screen_bg : sf.light_screen_bg);
+  lcd.style.setProperty('--top-bar-bg', previewDark ? p.dark_top_bg : sf.light_top_bg);
+  lcd.style.setProperty('--card-bg', previewDark ? p.dark_card_bg : sf.light_card_bg);
+  lcd.style.setProperty('--card-border', previewDark ? p.dark_border : sf.light_card_border);
+  lcd.style.setProperty('--chip-bg', previewDark ? p.dark_chip_bg : sf.light_chip_bg);
+  lcd.style.setProperty('--btn-bg', previewDark ? p.dark_btn_bg : sf.light_card_bg);
+  lcd.style.setProperty('--btn-pressed', previewDark ? p.dark_btn_pressed : '#DCE6F2');
+  lcd.style.setProperty('--txt-1', previewDark ? sf.dark_text_primary : sf.light_text_primary);
+  lcd.style.setProperty('--txt-2', previewDark ? sf.dark_text_secondary : sf.light_text_secondary);
+  lcd.style.setProperty('--primary-accent', primaryAcc);
+  lcd.style.setProperty('--state-accent', stateAcc);
+  lcd.style.setProperty('--err-accent', sc.error_dark);
+  lcd.style.setProperty('--card-radius', b.card_radius + 'px');
+  lcd.style.setProperty('--asst-tint', previewDark ? p.dark_chip_bg : '#E0F2FE');
+  lcd.style.setProperty('--user-tint', previewDark ? '#102A22' : '#DCFCE7');
+  lcd.style.setProperty('--user-accent', previewDark ? sc.listening_dark : sc.listening_light);
+  lcd.style.setProperty('--sys-tint', previewDark ? '#2B2214' : '#FEF3C7');
+  lcd.style.setProperty('--sys-accent', previewDark ? sc.connecting_dark : sc.connecting_light);
+
+  // Icons & labels
+  const muted = previewVol === 0;
+  document.getElementById('pTopMute').style.display = muted ? 'inline' : 'none';
+  document.getElementById('pBtnSettings').textContent = glyphOf(ic.settings);
+  document.getElementById('pVolIcon').textContent = glyphOf(ic.mute_off);
+  document.getElementById('pBrIcon').textContent = glyphOf(ic.brightness);
+  document.getElementById('pSetClose').textContent = glyphOf(ic.close);
+  document.getElementById('pSetTitle').textContent = lb.settings_title;
+  document.getElementById('pColorLabel').textContent = lb.color_row;
+  document.getElementById('pDarkLbl').textContent = lb.dark_switch;
+  document.getElementById('pSubLbl').textContent = lb.subtitle_switch;
+  document.getElementById('pWifiBtn').textContent = lb.wifi_btn;
+  document.getElementById('pRebootBtn').textContent = lb.reboot_btn;
+  document.getElementById('pVolSlider').value = previewVol;
+  document.getElementById('pVolVal').textContent = previewVol + '%';
+  document.getElementById('pSwDark').checked = previewDark;
+  document.getElementById('pSwSub').checked = previewShowSub;
+  document.getElementById('pClockMeta').textContent = `📶 atpham  |  ${muted ? '🔇' : '🔊'} ${previewVol}%`;
+  document.getElementById('pClockSec').style.display = b.show_clock_seconds ? 'inline' : 'none';
+
+  // Swatches inside LCD popup
+  const swWrap = document.getElementById('pSwatches');
+  swWrap.innerHTML = '';
+  cfg.presets.forEach((pr, idx) => {
+    const d = document.createElement('div');
+    d.className = 'swatch' + (idx === previewPreset ? ' selected' : '');
+    d.style.background = pr.dark_accent;
+    d.onclick = () => { previewPreset = idx; activePresetEdit = idx; renderInspector(); renderPreview(); };
+    swWrap.appendChild(d);
+  });
+
+  // State texts & layout
+  let msg = '', role = 'assistant', hintTxt = lb.hint_idle, emoji = glyphOf(ic.boot_avatar);
+  if (previewState === 'listening') {
+    document.getElementById('pStatus').textContent = 'Đang lắng nghe...';
+    hintTxt = lb.hint_listening; emoji = '😊';
+    role = 'user'; msg = 'Mấy giờ rồi, hôm nay trời có mưa không?';
+  } else if (previewState === 'speaking') {
+    document.getElementById('pStatus').textContent = 'Đang nói...';
+    hintTxt = lb.hint_speaking; emoji = '😄';
+    role = 'assistant'; msg = 'Trời hôm nay nắng nhẹ, rất đẹp để ra ngoài!';
+  } else if (previewState === 'wifi') {
+    document.getElementById('pStatus').textContent = 'Chế độ cấu hình Wi-Fi';
+    hintTxt = lb.hint_wifi; emoji = '⚙';
+    role = 'system'; msg = 'Điểm phát sóng: Xiaozhi-D4DC • http://192.168.4.1';
+  } else {
+    updatePreviewClock();
+  }
+  document.getElementById('pEmoji').textContent = emoji;
+
+  const hasSub = previewShowSub && msg.length > 0;
+  const standby = (previewState === 'idle' && b.enable_standby_clock && !hasSub);
+  document.getElementById('pClockPanel').style.display = standby ? 'block' : 'none';
+
+  const subEl = document.getElementById('pSubtitle');
+  subEl.textContent = msg;
+  subEl.className = 'subtitle-card ' + role + (hasSub ? ' show' : '');
+
+  const xpFill = document.getElementById('pXpFill');
+  xpFill.style.width = (previewState === 'idle' ? '88%' : '100%');
+
+  const frame = document.getElementById('pAvatarFrame');
+  const hint = document.getElementById('pAvatarHint');
+  frame.classList.toggle('active-border', previewState === 'listening' || previewState === 'speaking');
+
+  if (standby) {
+    const sz = b.avatar_standby_size;
+    frame.style.width = sz + 'px'; frame.style.height = sz + 'px';
+    frame.style.left = ''; frame.style.right = '14px';
+    frame.style.top = Math.round((200 - sz) / 2 - 12) + 'px';
+    hint.textContent = lb.hint_standby;
+    hint.style.display = 'block';
+    hint.style.left = ''; hint.style.right = '6px'; hint.style.bottom = '20px'; hint.style.width = '98px';
+  } else {
+    const sz = b.avatar_active_size;
+    frame.style.width = sz + 'px'; frame.style.height = sz + 'px';
+    frame.style.right = ''; frame.style.left = Math.round((320 - sz) / 2) + 'px';
+    frame.style.top = (hasSub ? 14 : Math.round((200 - sz) / 2 - 14)) + 'px';
+    hint.textContent = hintTxt;
+    hint.style.display = hasSub ? 'none' : 'block';
+    hint.style.right = ''; hint.style.left = '12px'; hint.style.bottom = '14px'; hint.style.width = '296px';
+  }
+
+  document.getElementById('pOverlay').classList.toggle('open', previewOverlayOpen);
+}
+
+function updatePreviewClock() {
+  const d = new Date();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  const colon = (d.getSeconds() % 2 === 0) ? ':' : ' ';
+  document.getElementById('pClockHM').textContent = `${hh}${colon}${mm}`;
+  document.getElementById('pClockSec').textContent = `:${ss}`;
+  document.getElementById('pClockDate').textContent = `${weekdays[d.getDay()]}, ${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`;
+  if (previewState === 'idle') document.getElementById('pStatus').textContent = `${hh}:${mm}`;
+}
+setInterval(updatePreviewClock, 1000);
+
+function setPreviewState(st) {
+  previewState = st;
+  ['simIdle','simListen','simSpeak','simWifi'].forEach(id => document.getElementById(id).classList.remove('active'));
+  const map = { idle:'simIdle', listening:'simListen', speaking:'simSpeak', wifi:'simWifi' };
+  if (map[st]) document.getElementById(map[st]).classList.add('active');
+  renderPreview();
+}
+function togglePreviewOverlay() { previewOverlayOpen = !previewOverlayOpen; renderPreview(); }
+function togglePreviewDark() { previewDark = !previewDark; renderPreview(); }
+
+// Preview LCD touch interactivity (tap anywhere on full-screen stage to talk!)
+document.getElementById('pStage').onclick = () => setPreviewState(previewState === 'idle' ? 'listening' : (previewState === 'listening' ? 'speaking' : 'idle'));
+document.getElementById('pBtnSettings').onclick = (e) => { e.stopPropagation(); previewOverlayOpen = true; renderPreview(); };
+document.getElementById('pSetClose').onclick = () => { previewOverlayOpen = false; renderPreview(); };
+document.getElementById('pOverlay').onclick = () => { previewOverlayOpen = false; renderPreview(); };
+document.getElementById('pVolSlider').oninput = (e) => { previewVol = Number(e.target.value); if (previewVol > 0) previewLastVol = previewVol; renderPreview(); };
+document.getElementById('pBrSlider').oninput = (e) => {
+  const v = Number(e.target.value);
+  document.getElementById('pBrVal').textContent = v + '%';
+  document.getElementById('lcd').style.filter = `brightness(${0.35 + (v / 100) * 0.65})`;
+};
+document.getElementById('pSwDark').onchange = (e) => { previewDark = e.target.checked; renderPreview(); };
+document.getElementById('pSwSub').onchange = (e) => { previewShowSub = e.target.checked; renderPreview(); };
+document.getElementById('pWifiBtn').onclick = () => { previewOverlayOpen = false; setPreviewState('wifi'); };
+document.getElementById('pRebootBtn').onclick = () => { previewOverlayOpen = false; setPreviewState('idle'); toast('Mô phỏng: ESP32-S3 đang khởi động lại...'); };
+
+// Backend API calls
+async function loadConfig() {
+  const res = await fetch('/api/config');
+  const data = await res.json();
+  cfg = data.config;
+  iconCatalog = data.icons;
+  iconGlyphMap = Object.fromEntries(iconCatalog.map(i => [i.macro, i.glyph]));
+  previewDark = cfg.behavior.default_dark;
+  previewPreset = cfg.behavior.default_color_preset;
+  activePresetEdit = previewPreset;
+  const idfBadge = document.getElementById('idfBadge');
+  idfBadge.textContent = data.paths.idf_ok ? `ESP-IDF OK (${data.paths.idf})` : 'Thiếu ESP-IDF';
+  idfBadge.className = 'badge ' + (data.paths.idf_ok ? 'ok' : 'err');
+  renderInspector();
+  renderPreview();
+}
+
+async function loadPorts() {
+  const sel = document.getElementById('portSelect');
+  sel.innerHTML = '<option value="COM4">Đang quét COM...</option>';
+  const res = await fetch('/api/ports');
+  const data = await res.json();
+  sel.innerHTML = '';
+  if (!data.ports || data.ports.length === 0) {
+    sel.innerHTML = '<option value="COM4">COM4 (mặc định)</option>';
+    return;
+  }
+  data.ports.forEach(p => {
+    const opt = document.createElement('option');
+    opt.value = p.port;
+    opt.textContent = `${p.recommended ? '★ ' : ''}${p.port} — ${p.name}`;
+    sel.appendChild(opt);
+  });
+}
+
+async function saveConfig() {
+  const res = await fetch('/api/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ config: cfg }),
+  });
+  const data = await res.json();
+  if (data.ok) {
+    toast('✓ Đã ghi freenove_ui_config.h thành công!');
+  } else {
+    toast('✕ Lỗi lưu cấu hình: ' + (data.error || 'unknown'));
+  }
+}
+
+async function resetDefaults() {
+  if (!confirm('Khôi phục toàn bộ màu sắc, icon và nhãn về mặc định?')) return;
+  const res = await fetch('/api/reset', { method: 'POST' });
+  const data = await res.json();
+  if (data.ok) {
+    cfg = data.config;
+    previewDark = cfg.behavior.default_dark;
+    previewPreset = cfg.behavior.default_color_preset;
+    activePresetEdit = previewPreset;
+    renderInspector();
+    renderPreview();
+    toast('✓ Đã khôi phục cấu hình mặc định!');
+  }
+}
+
+async function runAction(action, saveFirst) {
+  const port = document.getElementById('portSelect').value || 'COM4';
+  const language = document.getElementById('langSelect').value || 'vi-VN';
+  const res = await fetch('/api/run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action,
+      port,
+      language,
+      save_first: saveFirst,
+      config: saveFirst ? cfg : undefined,
+    }),
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    toast('⚠ ' + (data.message || data.error || 'Không thể chạy tác vụ'));
+  } else if (saveFirst) {
+    toast('✓ Đã lưu cấu hình & bắt đầu ' + action);
+  }
+}
+
+async function stopJob() {
+  await fetch('/api/stop', { method: 'POST' });
+}
+
+function clearTerminal() {
+  document.getElementById('terminal').textContent = '';
+}
+
+function appendLog(line) {
+  const t = document.getElementById('terminal');
+  t.textContent += line;
+  if (t.textContent.length > 80000) t.textContent = t.textContent.slice(-60000);
+  t.scrollTop = t.scrollHeight;
+}
+
+function setJobUi(status, action) {
+  jobRunning = (status === 'running');
+  const b = document.getElementById('jobBadge');
+  if (status === 'running') { b.textContent = `Đang chạy: ${action}`; b.className = 'badge run'; }
+  else if (status === 'success') { b.textContent = `Xong: ${action}`; b.className = 'badge ok'; }
+  else if (status === 'error') { b.textContent = `Lỗi: ${action}`; b.className = 'badge err'; }
+  else { b.textContent = 'Rảnh'; b.className = 'badge'; }
+
+  ['btnBuildFast','btnBuildFlash','btnFlash','btnMonitor'].forEach(id => {
+    document.getElementById(id).disabled = jobRunning;
+  });
+  document.getElementById('btnStop').disabled = !jobRunning;
+}
+
+function connectSSE() {
+  const es = new EventSource('/api/stream');
+  es.onmessage = (e) => {
+    const ev = JSON.parse(e.data);
+    if (ev.type === 'init') {
+      setJobUi(ev.status, ev.action);
+      if (ev.lines && ev.lines.length) {
+        document.getElementById('terminal').textContent = ev.lines.join('');
+      }
+    } else if (ev.type === 'status') {
+      setJobUi(ev.status, ev.action);
+    } else if (ev.type === 'log') {
+      appendLog(ev.line);
+    }
+  };
+  es.onerror = () => { es.close(); setTimeout(connectSSE, 2000); };
+}
+
+loadConfig();
+loadPorts();
+connectSSE();
+</script>
+</body>
+</html>

@@ -1,0 +1,144 @@
+{
+  "behavior": {
+    "default_dark": true,
+    "default_color_preset": 0,
+    "enable_standby_clock": true,
+    "show_clock_seconds": true,
+    "avatar_active_size": 94,
+    "avatar_standby_size": 78,
+    "card_radius": 0
+  },
+  "touch": {
+    "swap_xy": true,
+    "mirror_x": false,
+    "mirror_y": false
+  },
+  "audio": {
+    "mic_gain_db": 42
+  },
+  "icons": {
+    "boot_avatar": "MATERIAL_SYMBOLS_ROBOT_2",
+    "mute_off": "MATERIAL_SYMBOLS_VOLUME_UP",
+    "mute_on": "MATERIAL_SYMBOLS_VOLUME_OFF",
+    "settings": "MATERIAL_SYMBOLS_SETTINGS",
+    "brightness": "MATERIAL_SYMBOLS_BRIGHTNESS_6",
+    "close": "MATERIAL_SYMBOLS_CLOSE"
+  },
+  "labels": {
+    "talk_idle": "Nói",
+    "talk_listening": "Đang nghe",
+    "talk_speaking": "Dừng",
+    "talk_connecting": "Kết nối...",
+    "talk_wifi": "Wi-Fi",
+    "theme_dark": "Tối",
+    "theme_light": "Sáng",
+    "hint_standby": "Chạm để nói",
+    "hint_idle": "Chạm màn hình để nói",
+    "hint_listening": "Đang lắng nghe...",
+    "hint_speaking": "Chạm để dừng",
+    "hint_wifi": "Cấu hình Wi-Fi",
+    "settings_title": "Menu Cài đặt",
+    "color_row": "Khối màu",
+    "dark_switch": "Nền tối",
+    "subtitle_switch": "Khung chat",
+    "wifi_btn": "Cài Wi-Fi",
+    "reboot_btn": "Khởi động"
+  },
+  "state_colors": {
+    "listening_dark": "#7AE02D",
+    "listening_light": "#4C9A1A",
+    "speaking_dark": "#3CE0D8",
+    "speaking_light": "#0E9AA7",
+    "connecting_dark": "#F5C438",
+    "connecting_light": "#C79100",
+    "wifi_dark": "#FB923C",
+    "wifi_light": "#D96B1A",
+    "error_dark": "#EF3B3B",
+    "error_light": "#C62828"
+  },
+  "surfaces": {
+    "light_screen_bg": "#E8EEF2",
+    "light_top_bg": "#D9E3EA",
+    "light_card_bg": "#F6F8FA",
+    "light_card_border": "#8A98A8",
+    "light_chip_bg": "#DCE5EC",
+    "light_text_primary": "#181C22",
+    "light_text_secondary": "#536070",
+    "dark_text_primary": "#F4F6F8",
+    "dark_text_secondary": "#9AA5B4"
+  },
+  "presets": [
+    {
+      "name": "Overworld Grass",
+      "dark_accent": "#5D9B3A",
+      "light_accent": "#4A852C",
+      "dark_screen_bg": "#11151B",
+      "dark_top_bg": "#181D24",
+      "dark_card_bg": "#1D232C",
+      "dark_border": "#3C4552",
+      "dark_btn_bg": "#2A313C",
+      "dark_btn_pressed": "#3D4756",
+      "dark_chip_bg": "#1B2618"
+    },
+    {
+      "name": "Diamond Ore",
+      "dark_accent": "#3CE0D8",
+      "light_accent": "#0E9AA7",
+      "dark_screen_bg": "#0D151B",
+      "dark_top_bg": "#131E26",
+      "dark_card_bg": "#182630",
+      "dark_border": "#2D4759",
+      "dark_btn_bg": "#213542",
+      "dark_btn_pressed": "#2F4B5E",
+      "dark_chip_bg": "#102933"
+    },
+    {
+      "name": "Emerald",
+      "dark_accent": "#17DD62",
+      "light_accent": "#109E46",
+      "dark_screen_bg": "#0C1611",
+      "dark_top_bg": "#122119",
+      "dark_card_bg": "#172B20",
+      "dark_border": "#2A4D39",
+      "dark_btn_bg": "#1E3A2B",
+      "dark_btn_pressed": "#2C543E",
+      "dark_chip_bg": "#112E1E"
+    },
+    {
+      "name": "Redstone",
+      "dark_accent": "#EF3B3B",
+      "light_accent": "#C62828",
+      "dark_screen_bg": "#170E0E",
+      "dark_top_bg": "#211414",
+      "dark_card_bg": "#2B1A1A",
+      "dark_border": "#523131",
+      "dark_btn_bg": "#3D2323",
+      "dark_btn_pressed": "#593232",
+      "dark_chip_bg": "#2E1515"
+    },
+    {
+      "name": "Amethyst",
+      "dark_accent": "#B468F0",
+      "light_accent": "#8A3FD1",
+      "dark_screen_bg": "#140E1D",
+      "dark_top_bg": "#1D142B",
+      "dark_card_bg": "#251A36",
+      "dark_border": "#463266",
+      "dark_btn_bg": "#34254D",
+      "dark_btn_pressed": "#4A356E",
+      "dark_chip_bg": "#26183D"
+    },
+    {
+      "name": "Gold",
+      "dark_accent": "#F5C438",
+      "light_accent": "#C79100",
+      "dark_screen_bg": "#16130B",
+      "dark_top_bg": "#211C10",
+      "dark_card_bg": "#2B2415",
+      "dark_border": "#524528",
+      "dark_btn_bg": "#3D331D",
+      "dark_btn_pressed": "#574929",
+      "dark_chip_bg": "#2E2612"
+    }
+  ]
+}

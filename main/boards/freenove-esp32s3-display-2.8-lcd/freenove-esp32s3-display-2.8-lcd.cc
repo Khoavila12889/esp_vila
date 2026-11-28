@@ -1,11 +1,14 @@
 #include <esp_lcd_panel_vendor.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
+#include <esp_lvgl_port.h>
+#include <lvgl.h>
 
 #include <wifi_station.h>
 #include "wifi_board.h"
 #include "codecs/es8311_audio_codec.h"
-#include "display/lcd_display.h"
+#include "freenove_lcd_display.h"
+#include "freenove_ui_config.h"
 #include "application.h"
 #include "button.h"
 #include "config.h"
@@ -25,103 +28,129 @@
 
 #define TAG "FreenoveESP32S3Display"
 
-class TouchDriver {
-public:
-    TouchDriver() : dev_(nullptr) {}
-
-    bool Init(i2c_master_bus_handle_t bus, uint8_t addr) {
-        i2c_device_config_t cfg = {
-            .device_address = addr,
-            .scl_speed_hz = 400000,
-            .scl_wait_us = 0,
-        };
-        return i2c_master_bus_add_device(bus, &cfg, &dev_) == ESP_OK;
-    }
-
-    bool Read(bool &touched, uint16_t &x, uint16_t &y) {
-        touched = false;
-        x = y = 0;
-        if (!dev_) return false;
-
-        uint8_t reg = 0x02;
-        uint8_t buf[5];
-        if (i2c_master_transmit_receive(dev_, &reg, 1, buf, 5, 50) != ESP_OK) return false;
-
-        uint8_t points = buf[0] & 0x0F;
-        if (points == 0) return true;
-
-        touched = true;
-        x = ((buf[1] & 0x0F) << 8) | buf[2];
-        y = ((buf[3] & 0x0F) << 8) | buf[4];
-        return true;
-    }
-
-private:
-    i2c_master_dev_handle_t dev_;
-};
-
 class FreenoveESP32S3Display : public WifiBoard {
 private:
     Button boot_button_;
-    LcdDisplay *display_;
+    FreenoveLcdDisplay* display_;
     i2c_master_bus_handle_t codec_i2c_bus_;
-    TouchDriver touch_;
+    i2c_master_dev_handle_t touch_dev_ = nullptr;
     AdcBatteryMonitor* adc_battery_monitor_;
 
     void InitializeBatteryMonitor() {
         adc_battery_monitor_ = new AdcBatteryMonitor(ADC_UNIT_1, ADC_CHANNEL_8, 200000, 200000, GPIO_NUM_NC);
     }
 
-    static void TouchTask(void *arg) {
-        auto *self = static_cast<FreenoveESP32S3Display*>(arg);
-        auto &app = Application::GetInstance();
+    static void TouchReadCb(lv_indev_t* indev, lv_indev_data_t* data) {
+        static int16_t last_x = 0;
+        static int16_t last_y = 0;
+        static bool last_pressed = false;
+        static int64_t last_poll_us = 0;
+        static int consecutive_errors = 0;
 
-        uint32_t last_tap = 0;
-        uint32_t down_start = 0;
-        bool down = false;
+        data->point.x = last_x;
+        data->point.y = last_y;
+        data->state = last_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 
-        while (true) {
-            bool t;
-            uint16_t x, y;
-            self->touch_.Read(t, x, y);
-
-            uint32_t now = esp_timer_get_time() / 1000;
-
-            if (t) {
-                if (!down) {
-                    down = true;
-                    down_start = now;
-                }
-            }
-
-            if (!t && down) {
-                down = false;
-
-                uint32_t press = now - down_start;
-
-                // long tap
-                if (press > 3000) {
-                    self->EnterWifiConfigMode();
-                } else {
-                    // double tap
-                    if (now - last_tap < 250) {
-                        app.StartListening();
-                        last_tap = 0;
-                    } else {
-                        // single tap
-                        app.ToggleChatState();
-                        last_tap = now;
-                    }
-                }
-            }
-
-            vTaskDelay(pdMS_TO_TICKS(50));
+        auto* self = static_cast<FreenoveESP32S3Display*>(lv_indev_get_user_data(indev));
+        if (self == nullptr || self->touch_dev_ == nullptr) {
+            data->state = LV_INDEV_STATE_RELEASED;
+            return;
         }
+
+        // Throttle I2C0 polling (shared with ES8311 audio codec) so touch never
+        // starves audio or stalls LVGL. Back off to 300ms when touch IC is sleeping/NACKing.
+        const int64_t now_us = esp_timer_get_time();
+        const int64_t min_interval_us = (consecutive_errors >= 5) ? 300000 : 60000;
+        if (now_us - last_poll_us < min_interval_us) {
+            return;
+        }
+        last_poll_us = now_us;
+
+        uint8_t reg = 0x02;
+        uint8_t buf[5] = {};
+        if (i2c_master_transmit_receive(self->touch_dev_, &reg, 1, buf, sizeof(buf), 5) != ESP_OK) {
+            if (consecutive_errors < 10) {
+                ++consecutive_errors;
+            }
+            last_pressed = false;
+            data->state = LV_INDEV_STATE_RELEASED;
+            return;
+        }
+        consecutive_errors = 0;
+
+        uint8_t points = buf[0] & 0x0F;
+        if (points == 0 || points > 2) {
+            last_pressed = false;
+            data->state = LV_INDEV_STATE_RELEASED;
+            return;
+        }
+
+        int16_t raw_x = static_cast<int16_t>(((buf[1] & 0x0F) << 8) | buf[2]);
+        int16_t raw_y = static_cast<int16_t>(((buf[3] & 0x0F) << 8) | buf[4]);
+
+        int16_t x = FREENOVE_TOUCH_SWAP_XY ? raw_y : raw_x;
+        int16_t y = FREENOVE_TOUCH_SWAP_XY ? raw_x : raw_y;
+        if (FREENOVE_TOUCH_MIRROR_X) {
+            x = (DISPLAY_WIDTH - 1) - x;
+        }
+        if (FREENOVE_TOUCH_MIRROR_Y) {
+            y = (DISPLAY_HEIGHT - 1) - y;
+        }
+
+        if (x < 0) x = 0;
+        if (x >= DISPLAY_WIDTH) x = DISPLAY_WIDTH - 1;
+        if (y < 0) y = 0;
+        if (y >= DISPLAY_HEIGHT) y = DISPLAY_HEIGHT - 1;
+
+        last_x = x;
+        last_y = y;
+        last_pressed = true;
+        data->point.x = x;
+        data->point.y = y;
+        data->state = LV_INDEV_STATE_PRESSED;
     }
 
     void InitializeTouch() {
-        if (!touch_.Init(codec_i2c_bus_, 0x38)) return;
-        xTaskCreatePinnedToCore(TouchTask, "touch_task", 4096, this, 5, nullptr, 0);
+        // Scan I2C0 for known capacitive touch controllers (FT6336/FT5x06 at 0x38, CST816 at 0x15)
+        uint8_t touch_addr = 0x38;
+        bool found = false;
+        const uint8_t candidates[] = {0x38, 0x15};
+        for (uint8_t addr : candidates) {
+            if (i2c_master_probe(codec_i2c_bus_, addr, 50) == ESP_OK) {
+                touch_addr = addr;
+                found = true;
+                ESP_LOGI(TAG, "Detected capacitive touch controller at I2C 0x%02X", addr);
+                break;
+            }
+        }
+        if (!found) {
+            // Some CST816/FT6336 controllers sleep until first touch; still attach at 0x38.
+            ESP_LOGW(TAG, "Touch IC did not ACK probe (may be sleeping); attaching LVGL pointer at 0x38");
+        }
+
+        i2c_device_config_t dev_cfg = {
+            .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+            .device_address = touch_addr,
+            .scl_speed_hz = 400000,
+            .scl_wait_us = 0,
+            .flags = {},
+        };
+        if (i2c_master_bus_add_device(codec_i2c_bus_, &dev_cfg, &touch_dev_) != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to add touch I2C device at 0x%02X", touch_addr);
+            return;
+        }
+
+        if (lvgl_port_lock(5000)) {
+            lv_indev_t* indev = lv_indev_create();
+            lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
+            lv_indev_set_read_cb(indev, TouchReadCb);
+            lv_indev_set_user_data(indev, this);
+            lv_indev_set_disp(indev, lv_display_get_default());
+            lvgl_port_unlock();
+            ESP_LOGI(TAG, "Registered LVGL touch input device (I2C 0x%02X)", touch_addr);
+        } else {
+            ESP_LOGE(TAG, "Failed to lock LVGL port for touch registration");
+        }
     }
 
     void InitializeI2c() {
@@ -190,10 +219,11 @@ private:
         esp_lcd_panel_invert_color(panel, DISPLAY_INVERT_COLOR);
         esp_lcd_panel_swap_xy(panel, DISPLAY_SWAP_XY);
         esp_lcd_panel_mirror(panel, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
-        display_ = new SpiLcdDisplay(panel_io, panel,
+        display_ = new FreenoveLcdDisplay(panel_io, panel,
             DISPLAY_WIDTH, DISPLAY_HEIGHT,
             DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y,
             DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
+        display_->SetWifiConfigCallback([this]() { EnterWifiConfigMode(); });
     }
 
     void InitializeTools() {
@@ -222,6 +252,11 @@ public:
             AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE, AUDIO_I2S_GPIO_MCLK, AUDIO_I2S_GPIO_BCLK,
             AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN, AUDIO_CODEC_PA_PIN,
             AUDIO_CODEC_ES8311_ADDR, true, true);
+        static bool mic_gain_applied = false;
+        if (!mic_gain_applied) {
+            mic_gain_applied = true;
+            audio_codec.SetInputGain(static_cast<float>(FREENOVE_AUDIO_MIC_GAIN_DB));
+        }
         return &audio_codec;
     }
 
