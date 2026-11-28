@@ -1,0 +1,1280 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Panel quan tri Xiaozhi — Python stdlib thuan (http.server).
+Quan ly file data/.config.yaml cua xiaozhi-esp32-server:
+doc cau hinh, sua phau thuat theo dong (giu nguyen cac khoi khong quan tri),
+backup truoc khi ghi, restart container va kiem tra OTA health.
+"""
+import os
+import sys
+import json
+import time
+import html
+import hmac
+import glob
+import shutil
+import hashlib
+import secrets
+import threading
+import subprocess
+import urllib.request
+import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+BIND_HOST = os.environ.get("PANEL_BIND", "100.93.33.84")
+PORT = int(os.environ.get("PANEL_PORT", "18090"))
+CONFIG_PATH = os.environ.get(
+    "XIAOZHI_CONFIG", "/home/ubuntu/projects/xiaozhi-deploy/data/.config.yaml"
+)
+DRY_RUN = os.environ.get("PANEL_DRY_RUN", "") == "1"
+AUTH_FILE = os.environ.get("PANEL_AUTH", os.path.join(APP_DIR, "auth.json"))
+OPLOG_FILE = os.path.join(APP_DIR, "panel.log")
+CONTAINER = "xiaozhi-esp32-server"
+OTA_URL = "http://127.0.0.1:18003/xiaozhi/ota/"
+DEFAULT_TTS_LANGUAGE = "Tiếng Việt"
+
+SAVE_LOCK = threading.Lock()
+SESSIONS = {}  # token -> expiry epoch
+
+ASR_MODEL_OPTIONS = ["whisper-large-v3", "whisper-large-v3-turbo"]
+LLM_MODEL_OPTIONS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+    "ag/gemini-3-flash",
+]
+LLM_BASE_OPTIONS = [
+    ("https://generativelanguage.googleapis.com/v1beta/openai", "Gemini direct (Google)"),
+    ("https://api.goldenfarm.com.vn/v1", "Gateway 9Router (api.goldenfarm.com.vn)"),
+]
+TTS_VOICE_SUGGESTIONS = {
+    "GoogleTTS": ["vi-VN-Neural2-A", "vi-VN-Wavenet-A", "vi-VN-Wavenet-C", "vi-VN-Standard-A"],
+    "VieNeuTTS": ["Mai Anh", "Ngọc Huyền", "Trúc Ly"],
+    "EdgeTTS": ["vi-VN-HoaiMyNeural", "vi-VN-NamMinhNeural"],
+}
+
+# ---------------------------------------------------------------- ASR presets
+# base_url la URL day du (provider openai cua xiaozhi POST thang toi base_url).
+ASR_VAULT_PATH = os.path.join(APP_DIR, "asr_keys.json")
+ASR_PRESETS = {
+    "groq": {
+        "label": "Groq Whisper",
+        "base_url": "http://172.24.0.1:8020/openai/v1/audio/transcriptions",
+        "model_name": "whisper-large-v3-turbo",
+        "traits": "Nhanh nhất, ~0,15 giây/câu",
+        "ready": True,
+        "reason": "",
+    },
+    "chirp": {
+        "label": "Google Chirp 2",
+        "base_url": "http://172.24.0.1:8022/audio/transcriptions",
+        "model_name": "chirp-2",
+        "traits": "Tiếng Việt chính xác nhất, ~1,5 giây/câu",
+        "ready": False,
+        "reason": "Chưa sẵn sàng: Google Speech v2 không nhận API key — cần service account (OAuth2) đặt tại /opt/google-stt-proxy/sa.json",
+    },
+}
+
+# Chirp san sang khi da co service account JSON tai proxy STT
+if os.path.exists("/opt/google-stt-proxy/sa.json"):
+    ASR_PRESETS["chirp"]["ready"] = True
+    ASR_PRESETS["chirp"]["reason"] = ""
+
+
+SEARCH_PRESETS = {
+    "searxng": {
+        "label": "SearXNG (máy mail)",
+        "provider": "searxng",
+        "traits": "Tự host trên máy mail, dữ liệu Việt đầy đủ, không giới hạn",
+    },
+    "tavily": {
+        "label": "Tavily",
+        "provider": "tavily",
+        "traits": "API chính thức, nhanh, có hạn mức theo key (key đang lưu trong cấu hình)",
+    },
+    "bing": {
+        "label": "Bing (tạm)",
+        "provider": "bing",
+        "traits": "Không cần key nhưng lúc được lúc không — IP AWS hay bị chặn",
+    },
+}
+
+
+def detect_search_preset(ws_blk):
+    prov = str(ws_blk.get("provider", ""))
+    for pid, p in SEARCH_PRESETS.items():
+        if prov == p["provider"]:
+            return pid
+    return "custom"
+
+
+def load_asr_vault():
+    try:
+        with open(ASR_VAULT_PATH, "r", encoding="utf-8") as f:
+            v = json.load(f)
+        return v if isinstance(v, dict) else {}
+    except Exception:
+        return {}
+
+
+def detect_asr_preset(asr_blk):
+    base = str(asr_blk.get("base_url", asr_blk.get("api_url", "")))
+    model = str(asr_blk.get("model_name", asr_blk.get("model", "")))
+    for pid, p in ASR_PRESETS.items():
+        if base == p["base_url"] and model == p["model_name"]:
+            return pid
+    return "custom"
+
+
+# ---------------------------------------------------------------- auth
+def load_auth():
+    with open(AUTH_FILE, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def check_password(password):
+    try:
+        auth = load_auth()
+        salt = bytes.fromhex(auth["salt"])
+        expected = auth["hash"]
+        iterations = int(auth.get("iterations", 200000))
+    except Exception:
+        return False
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+    return hmac.compare_digest(digest.hex(), expected)
+
+
+def oplog(message):
+    line = "%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), message)
+    try:
+        with open(OPLOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception:
+        pass
+    print(line, end="", flush=True)
+
+
+# ---------------------------------------------------------------- yaml doc
+def parse_config_text(text):
+    if yaml is not None:
+        return yaml.safe_load(text)
+    # Fallback: nho python trong container xiaozhi parse qua stdin
+    proc = subprocess.run(
+        ["docker", "exec", "-i", CONTAINER, "python3", "-c",
+         "import sys, yaml, json; print(json.dumps(yaml.safe_load(sys.stdin)))"],
+        input=text, capture_output=True, text=True, timeout=30,
+    )
+    if proc.returncode != 0:
+        raise ValueError("Không parse được YAML: " + proc.stderr[-300:])
+    return json.loads(proc.stdout)
+
+
+def read_config():
+    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+        text = f.read()
+    return text, parse_config_text(text)
+
+
+# ---------------------------------------------------------------- sua dong phau thuat
+def line_indent(s):
+    return len(s) - len(s.lstrip(" "))
+
+
+def line_key(s):
+    st = s.strip()
+    if not st or st.startswith("#") or ":" not in st:
+        return None
+    k = st.split(":", 1)[0].strip()
+    if k and all(c.isalnum() or c in "_-" for c in k):
+        return k
+    return None
+
+
+def find_block(lines, path):
+    """Tra ve (key_idx, end_idx) cua mapping tai path (indent = depth*2)."""
+    start = 0
+    end = len(lines)
+    key_idx = None
+    for depth, key in enumerate(path):
+        indent = depth * 2
+        found = None
+        i = start
+        while i < end:
+            s = lines[i]
+            if s.strip() == "" or s.strip().startswith("#"):
+                i += 1
+                continue
+            ind = line_indent(s)
+            if ind < indent:
+                break
+            if ind == indent and line_key(s) == key:
+                found = i
+                break
+            i += 1
+        if found is None:
+            return None
+        j = found + 1
+        while j < len(lines):
+            s = lines[j]
+            if s.strip() == "" or s.strip().startswith("#"):
+                j += 1
+                continue
+            if line_indent(s) <= indent:
+                break
+            j += 1
+        key_idx, start, end = found, found + 1, j
+    return (key_idx, end)
+
+
+def find_scalar(lines, path):
+    blk = find_block(lines, path[:-1])
+    if blk is None:
+        return None
+    indent = (len(path) - 1) * 2
+    for i in range(blk[0] + 1, blk[1]):
+        if line_indent(lines[i]) == indent and line_key(lines[i]) == path[-1]:
+            return i
+    return None
+
+
+def needs_quote(v):
+    if v == "" or v != v.strip():
+        return True
+    if ": " in v or v.endswith(":") or " #" in v or "\n" in v or "\t" in v:
+        return True
+    if v[0] in "-?:,[]{}#&*!|>'\"%@`":
+        return True
+    return False
+
+
+def format_scalar(v):
+    if needs_quote(v):
+        return "'" + v.replace("'", "''") + "'"
+    return v
+
+
+def set_scalar(lines, path, value):
+    idx = find_scalar(lines, path)
+    if idx is None:
+        return False
+    lines[idx] = " " * line_indent(lines[idx]) + path[-1] + ": " + format_scalar(value)
+    return True
+
+
+def insert_scalar(lines, path, value):
+    blk = find_block(lines, path[:-1])
+    if blk is None:
+        return False
+    indent = (len(path) - 1) * 2
+    lines.insert(blk[1], " " * indent + path[-1] + ": " + format_scalar(value))
+    return True
+
+
+def ensure_scalar(lines, path, value):
+    if set_scalar(lines, path, value):
+        return True
+    return insert_scalar(lines, path, value)
+
+
+def replace_prompt(lines, new_text):
+    start = None
+    for i, s in enumerate(lines):
+        if line_indent(s) == 0 and line_key(s) == "prompt":
+            start = i
+            break
+    if start is None:
+        return False
+    first = lines[start].split(":", 1)[1].strip() if ":" in lines[start] else ""
+    if first.startswith("'"):
+        end = start + 1
+        while end < len(lines) and lines[end].strip() != "'":
+            end += 1
+        end = min(end + 1, len(lines))
+    elif first.startswith("|") or first.startswith(">"):
+        end = start + 1
+        while end < len(lines) and (lines[end].strip() == "" or line_indent(lines[end]) > 0):
+            end += 1
+    else:
+        end = start + 1
+    new_block = ["prompt: |"]
+    for ln in new_text.rstrip("\n").split("\n"):
+        new_block.append("  " + ln if ln.strip() else "")
+    lines[start:end] = new_block
+    return True
+
+
+def diff_paths(old, new, prefix=()):
+    if type(old) is not type(new):
+        # int/float coi nhu mot loai so
+        if isinstance(old, (int, float)) and isinstance(new, (int, float)):
+            return [] if old == new else [prefix]
+        return [prefix]
+    if isinstance(old, dict):
+        diffs = []
+        for k in set(old) | set(new):
+            if k not in old or k not in new:
+                diffs.append(prefix + (str(k),))
+            else:
+                diffs += diff_paths(old[k], new[k], prefix + (str(k),))
+        return diffs
+    if isinstance(old, list):
+        return [] if old == new else [prefix]
+    return [] if old == new else [prefix]
+
+
+# ---------------------------------------------------------------- docker / trang thai
+def run_cmd(args, timeout=60):
+    proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def container_status():
+    rc, out, _ = run_cmd(
+        ["docker", "inspect", "-f", "{{.State.Status}}|{{.State.StartedAt}}", CONTAINER],
+        timeout=15,
+    )
+    if rc != 0:
+        return {"running": False, "status": "không thấy container", "uptime": "—"}
+    status, started = out.strip().split("|", 1)
+    uptime = "—"
+    try:
+        from datetime import datetime, timezone
+
+        st = datetime.fromisoformat(started.replace("Z", "+00:00"))
+        secs = int((datetime.now(timezone.utc) - st).total_seconds())
+        if secs >= 3600:
+            uptime = "%dh %dm" % (secs // 3600, (secs % 3600) // 60)
+        elif secs >= 60:
+            uptime = "%dm %ds" % (secs // 60, secs % 60)
+        else:
+            uptime = "%ds" % secs
+    except Exception:
+        pass
+    return {"running": status == "running", "status": status, "uptime": uptime}
+
+
+def ota_health():
+    try:
+        req = urllib.request.Request(OTA_URL, method="GET")
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            return resp.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except Exception:
+        return None
+
+
+def wait_ota_ok(seconds=60):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if ota_health() == 200:
+            return True
+        time.sleep(2)
+    return False
+
+
+def disk_free_text():
+    u = shutil.disk_usage("/")
+    if u.free >= 1024 ** 3:
+        return "%.2f GB" % (u.free / 1024 ** 3)
+    return "%.0f MB" % (u.free / 1024 ** 2)
+
+
+def list_backups():
+    pattern = CONFIG_PATH + ".bak-*"
+    items = []
+    for p in glob.glob(pattern):
+        try:
+            st = os.stat(p)
+            items.append(
+                {
+                    "path": p,
+                    "name": os.path.basename(p),
+                    "mtime": st.st_mtime,
+                    "mtime_text": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
+                    "size": st.st_size,
+                }
+            )
+        except OSError:
+            pass
+    items.sort(key=lambda x: x["mtime"], reverse=True)
+    return items
+
+
+def make_backup(tag):
+    ts = time.strftime("%Y%m%d%H%M%S")
+    dest = "%s.bak-panel-%s-%s" % (CONFIG_PATH, tag, ts)
+    shutil.copyfile(CONFIG_PATH, dest)
+    os.chmod(dest, 0o600)
+    return dest
+
+
+def container_logs(tail=100):
+    rc, out, err = run_cmd(["docker", "logs", "--tail", str(tail), CONTAINER], timeout=30)
+    return (out or "") + (err or "")
+
+
+# ---------------------------------------------------------------- luu cau hinh
+class SaveError(Exception):
+    pass
+
+
+def resolve(form, name):
+    custom = form.get(name + "_custom", "").strip()
+    if custom:
+        return custom
+    return form.get(name, "").strip()
+
+
+def build_edits(form, data):
+    """Tra ve (edits, allowed_paths, notes).
+    edits: list (path_tuple, new_value_str, is_secret)."""
+    edits = []
+    allowed = set()
+    notes = []
+    selected = data.get("selected_module", {})
+
+    def cur_str(*path):
+        node = data
+        for p in path:
+            if not isinstance(node, dict) or p not in node:
+                return None
+            node = node[p]
+        return None if node is None else str(node)
+
+    def add(path, value, secret=False):
+        if cur_str(*path) == value:
+            return
+        edits.append((path, value, secret))
+        allowed.add(tuple(str(p) for p in path))
+
+    # --- ASR (dau vao)
+    asr_name = selected.get("ASR")
+    if asr_name and isinstance(data.get("ASR", {}).get(asr_name), dict):
+        blk = data["ASR"][asr_name]
+        model_key = "model_name" if "model_name" in blk else ("model" if "model" in blk else None)
+        base_key = "base_url" if "base_url" in blk else ("api_url" if "api_url" in blk else None)
+        preset_id = form.get("asr_preset", "").strip()
+        if preset_id in ASR_PRESETS:
+            # Preset co dinh: ghi ca base_url + model + api_key (tu vault) cung luc
+            p = ASR_PRESETS[preset_id]
+            if base_key:
+                add(("ASR", asr_name, base_key), p["base_url"])
+            if model_key:
+                add(("ASR", asr_name, model_key), p["model_name"])
+            vault = load_asr_vault()
+            vkey = vault.get(preset_id)
+            if not vkey:
+                raise SaveError(
+                    "Preset ASR '%s' chưa có API key trong vault (%s) — không lưu được."
+                    % (preset_id, ASR_VAULT_PATH)
+                )
+            add(("ASR", asr_name, "api_key"), vkey, secret=True)
+            notes.append("Đã áp preset ASR: %s." % p["label"])
+        else:
+            # Tuy chinh: giu nguyen hanh vi cu (o nhap tu do + key chi-ghi)
+            asr_model = resolve(form, "asr_model")
+            if model_key and asr_model:
+                add(("ASR", asr_name, model_key), asr_model)
+            asr_base = form.get("asr_base_url", "").strip()
+            if base_key and asr_base:
+                add(("ASR", asr_name, base_key), asr_base)
+            new_key = form.get("asr_apikey", "").strip()
+            if new_key:
+                add(("ASR", asr_name, "api_key"), new_key, secret=True)
+
+    # --- LLM (nao)
+    llm_name = selected.get("LLM")
+    if llm_name and isinstance(data.get("LLM", {}).get(llm_name), dict):
+        blk = data["LLM"][llm_name]
+        if blk.get("type") == "openai":
+            llm_model = resolve(form, "llm_model")
+            if "model_name" in blk and llm_model:
+                add(("LLM", llm_name, "model_name"), llm_model)
+            llm_base = resolve(form, "llm_base_url")
+            if llm_base:
+                if "base_url" in blk:
+                    add(("LLM", llm_name, "base_url"), llm_base)
+                if "url" in blk:
+                    add(("LLM", llm_name, "url"), llm_base)
+            new_key = form.get("llm_apikey", "").strip()
+            if new_key:
+                add(("LLM", llm_name, "api_key"), new_key, secret=True)
+        else:
+            notes.append(
+                "LLM đang dùng provider type=%s (không phải openai) — panel chỉ hiển thị, không ghi đè."
+                % blk.get("type")
+            )
+
+    # --- TTS (dau ra) + selected_module
+    tts_blocks = data.get("TTS", {})
+    chosen = form.get("tts_provider", "").strip()
+    if chosen and chosen in tts_blocks:
+        add(("selected_module", "TTS"), chosen)
+    for name, blk in tts_blocks.items():
+        if not isinstance(blk, dict):
+            continue
+        voice = form.get("voice_" + name, "").strip()
+        if voice:
+            add(("TTS", name, "voice"), voice)
+        language = form.get("language_" + name, "").strip()
+        if not language:
+            raise SaveError(
+                "Block TTS %s: trường language đang rỗng. Đây là trường bắt buộc "
+                "(thiếu language là bot bị ép trả lời tiếng Trung)." % name
+            )
+        add(("TTS", name, "language"), language)
+        new_key = form.get("apikey_" + name, "").strip()
+        if new_key:
+            add(("TTS", name, "api_key"), new_key, secret=True)
+
+    # --- Web search (plugins.web_search.provider)
+    ws_blk2 = data.get("plugins", {}).get("web_search", {})
+    if isinstance(ws_blk2, dict) and ws_blk2:
+        sp = form.get("search_preset", "").strip()
+        if sp in SEARCH_PRESETS:
+            add(("plugins", "web_search", "provider"), SEARCH_PRESETS[sp]["provider"])
+            notes.append("Đã áp nguồn tìm kiếm: %s." % SEARCH_PRESETS[sp]["label"])
+
+    # --- VAD
+    vad_name = selected.get("VAD")
+    if vad_name and isinstance(data.get("VAD", {}).get(vad_name), dict):
+        raw = form.get("vad_min_silence", "").strip()
+        if raw:
+            try:
+                val = int(raw)
+            except ValueError:
+                raise SaveError("min_silence_duration_ms phải là số nguyên.")
+            if val < 300 or val > 1000:
+                raise SaveError("min_silence_duration_ms phải trong khoảng 300–1000.")
+            add(("VAD", vad_name, "min_silence_duration_ms"), str(val))
+
+    return edits, allowed, notes
+
+
+def apply_save(form):
+    """Thuc hien toan bo luong Luu & Ap dung. Tra ve (ok, message_html_lines, changed_desc)."""
+    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+        old_text = f.read()
+    old_data = parse_config_text(old_text)
+
+    edits, allowed, notes = build_edits(form, old_data)
+    prompt_changed = False
+    new_prompt = form.get("prompt_text", "")
+    old_prompt = old_data.get("prompt", "") or ""
+    if new_prompt.strip() != str(old_prompt).strip():
+        prompt_changed = True
+        allowed.add(("prompt",))
+
+    lines = old_text.split("\n")
+    changed_desc = []
+    for path, value, secret in edits:
+        if not ensure_scalar(lines, list(path), value):
+            raise SaveError("Không tìm thấy vị trí ghi cho trường: %s" % ".".join(path))
+        changed_desc.append(".".join(path) + (" (đã thay key, giá trị ẩn)" if secret else " = " + value))
+    if prompt_changed:
+        if not replace_prompt(lines, new_prompt):
+            raise SaveError("Không tìm thấy mục prompt trong file cấu hình.")
+        changed_desc.append("prompt (persona)")
+
+    new_text = "\n".join(lines)
+    # Validate sau sua: parse duoc + diff chi nam trong cac duong da khai bao
+    try:
+        new_data = parse_config_text(new_text)
+    except Exception as e:
+        raise SaveError("File sau sửa không parse được YAML: %s" % e)
+    diffs = diff_paths(old_data, new_data)
+    unexpected = [d for d in diffs if d not in allowed]
+    if unexpected:
+        raise SaveError(
+            "Phát hiện thay đổi ngoài ý muốn tại: %s — hủy lưu để an toàn."
+            % ", ".join(".".join(d) for d in unexpected)
+        )
+    # Bat buoc: moi block TTS phai co language khong rong
+    for name, blk in (new_data.get("TTS", {}) or {}).items():
+        if isinstance(blk, dict):
+            lang = blk.get("language")
+            if lang is None or str(lang).strip() == "":
+                raise SaveError("Block TTS %s vẫn thiếu language sau khi sửa — hủy lưu." % name)
+
+    backup_path = make_backup("save")
+    tmp_path = CONFIG_PATH + ".tmp-panel"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(new_text)
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, CONFIG_PATH)
+        # Validate lai file da ghi
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            parse_config_text(f.read())
+    except Exception as e:
+        shutil.copyfile(backup_path, CONFIG_PATH)
+        os.chmod(CONFIG_PATH, 0o600)
+        raise SaveError("Lỗi khi ghi file, đã khôi phục backup: %s" % e)
+
+    if DRY_RUN:
+        oplog("[DRY-RUN] SAVE ok backup=%s fields=[%s]" % (backup_path, "; ".join(changed_desc)))
+        return True, ["DRY-RUN: đã ghi vào bản copy, không restart container."], changed_desc, backup_path
+
+    rc, _, err = run_cmd(["docker", "restart", CONTAINER], timeout=120)
+    if rc != 0 or not wait_ota_ok(60):
+        # Rollback
+        shutil.copyfile(backup_path, CONFIG_PATH)
+        os.chmod(CONFIG_PATH, 0o600)
+        run_cmd(["docker", "restart", CONTAINER], timeout=120)
+        wait_ota_ok(60)
+        oplog("SAVE FAIL rollback=%s err=%s" % (backup_path, (err or "")[-200:]))
+        raise SaveError(
+            "Restart/health-check thất bại (%s). Đã khôi phục backup và restart lại bản cũ."
+            % ((err or "OTA không trả 200")[-200:])
+        )
+    oplog("SAVE ok backup=%s fields=[%s]" % (backup_path, "; ".join(changed_desc)))
+    return True, [], changed_desc, backup_path
+
+
+def apply_restore(backup_name):
+    backups = {b["name"]: b for b in list_backups()}
+    if backup_name not in backups:
+        raise SaveError("Không tìm thấy bản backup đã chọn.")
+    src = backups[backup_name]["path"]
+    with open(src, "r", encoding="utf-8") as f:
+        parse_config_text(f.read())  # backup phai parse duoc
+    safety = make_backup("pre-restore")
+    tmp_path = CONFIG_PATH + ".tmp-panel"
+    shutil.copyfile(src, tmp_path)
+    os.chmod(tmp_path, 0o600)
+    os.replace(tmp_path, CONFIG_PATH)
+    if DRY_RUN:
+        oplog("[DRY-RUN] RESTORE %s ok (safety=%s)" % (backup_name, safety))
+        return safety
+    rc, _, err = run_cmd(["docker", "restart", CONTAINER], timeout=120)
+    if rc != 0 or not wait_ota_ok(60):
+        shutil.copyfile(safety, CONFIG_PATH)
+        os.chmod(CONFIG_PATH, 0o600)
+        run_cmd(["docker", "restart", CONTAINER], timeout=120)
+        wait_ota_ok(60)
+        raise SaveError("Khôi phục xong nhưng server không khỏe — đã quay về bản trước khôi phục.")
+    oplog("RESTORE %s ok (safety=%s)" % (backup_name, safety))
+    return safety
+
+
+# ---------------------------------------------------------------- HTML
+CSS = """
+body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;margin:0;background:#0f1420;color:#e8ecf3}
+.wrap{max-width:920px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:8px 0} h2{font-size:19px;margin:4px 0 10px;color:#9fd0ff}
+.card{background:#171e2e;border:1px solid #26314a;border-radius:10px;padding:16px;margin-bottom:14px}
+table{border-collapse:collapse} td,th{padding:5px 10px 5px 0;vertical-align:top;text-align:left}
+input[type=text],input[type=password],input[type=number],select,textarea{
+  background:#0d1322;color:#e8ecf3;border:1px solid #33456b;border-radius:6px;padding:11px 12px;width:100%;box-sizing:border-box;font-size:15px}
+textarea{font-family:ui-monospace,Consolas,monospace;font-size:13px}
+label{font-size:14px;color:#aebbd2;display:block;margin:10px 0 4px}
+.btn{background:#2b6cb0;color:#fff;border:0;border-radius:8px;padding:14px 22px;font-size:16px;cursor:pointer}
+.btn:hover{background:#3182ce}.btn.danger{background:#9b2c2c}.btn.gray{background:#3a4560}
+.ok{background:#14532d;border:1px solid #22c55e;padding:10px;border-radius:8px;margin-bottom:12px}
+.err{background:#5b1a1a;border:1px solid #ef4444;padding:10px;border-radius:8px;margin-bottom:12px}
+.warn{background:#5b4a1a;border:1px solid #eab308;padding:10px;border-radius:8px;margin-bottom:12px}
+pre{background:#0a0f1c;border:1px solid #26314a;border-radius:8px;padding:10px;overflow:auto;font-size:12px;max-height:480px}
+.small{font-size:12px;color:#8fa1bd}.badge{background:#23406b;border-radius:6px;padding:1px 7px;font-size:12px}
+fieldset{border:1px solid #26314a;border-radius:8px;margin:10px 0;padding:12px}
+legend{color:#9fd0ff;padding:0 6px}
+a{color:#7cc0ff}
+.strip{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 14px}
+.chip{background:#171e2e;border:1px solid #26314a;border-radius:999px;padding:9px 15px;font-size:14px;display:inline-flex;align-items:center;gap:8px}
+.dot{width:10px;height:10px;border-radius:50%;display:inline-block;flex:none}
+.dot.g{background:#22c55e}.dot.b{background:#3b82f6}.dot.p{background:#a855f7}.dot.o{background:#f97316}
+.preset-grid{margin:6px 0 4px}
+.preset-card{display:block;border:2px solid #33456b;border-radius:12px;padding:15px 16px;margin:10px 0;cursor:pointer;background:#0d1322}
+.preset-card input[type=radio]{width:22px;height:22px;vertical-align:-5px;margin-right:9px;accent-color:#22c55e}
+.preset-card:has(input:checked){border-color:#22c55e;background:#12271a}
+.preset-name{font-size:17px;font-weight:700;color:#e8ecf3}
+.preset-traits{display:block;margin-top:6px;color:#aebbd2;font-size:14px}
+.preset-reason{display:block;margin-top:6px;color:#fbbf24;font-size:13px}
+.pbadge{border-radius:6px;padding:2px 8px;font-size:12px;margin-left:8px;vertical-align:2px}
+.pbadge.on{background:#14532d;color:#86efac}
+.pbadge.off{background:#5b4a1a;color:#fde68a}
+form:has(.preset-radio[value="groq"]:checked) .custom-asr-fields,
+form:has(.preset-radio[value="chirp"]:checked) .custom-asr-fields{display:none}
+.subbox{border:1px dashed #33456b;border-radius:10px;padding:6px 12px 12px;margin-top:12px}
+"""
+
+
+def esc(v):
+    return html.escape("" if v is None else str(v), quote=True)
+
+
+
+# ===================== Thu vien mau (library) =====================
+from datetime import datetime, timezone, timedelta
+from html.parser import HTMLParser
+
+LIBRARY_PATH = os.path.join(os.path.dirname(CONFIG_PATH), "library.json")
+LIB_TYPES = {"truyen": "Truyện", "tho": "Thơ", "van": "Bài viết", "khac": "Văn bản"}
+LIB_MAX_CHARS = 200000
+
+
+def lib_load():
+    try:
+        with open(LIBRARY_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        items = data.get("items", []) if isinstance(data, dict) else data
+        return [it for it in items if isinstance(it, dict)]
+    except Exception:
+        return []
+
+
+def lib_save(items):
+    tmp = LIBRARY_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"items": items}, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, LIBRARY_PATH)
+
+
+def lib_add(title, typ, content, source):
+    items = lib_load()
+    item = {
+        "id": "lib-" + secrets.token_hex(4),
+        "title": title.strip(),
+        "type": typ if typ in LIB_TYPES else "khac",
+        "content": content.strip(),
+        "source": source,
+        "created_at": datetime.now(timezone(timedelta(hours=7))).isoformat(),
+    }
+    items.append(item)
+    lib_save(items)
+    return item
+
+
+class _Extractor(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.title = ""
+        self.paras = []
+        self._in_title = False
+        self._cur = None
+        self._skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style", "noscript", "nav", "footer", "header"):
+            self._skip += 1
+        elif tag == "title":
+            self._in_title = True
+        elif tag in ("p", "h1", "h2", "li", "blockquote") and not self._skip:
+            self._cur = []
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "noscript", "nav", "footer", "header") and self._skip:
+            self._skip -= 1
+        elif tag == "title":
+            self._in_title = False
+        elif tag in ("p", "h1", "h2", "li", "blockquote") and self._cur is not None:
+            txt = " ".join("".join(self._cur).split())
+            if len(txt) >= 2:
+                self.paras.append(txt)
+            self._cur = None
+
+    def handle_data(self, data):
+        if self._skip:
+            return
+        if self._in_title:
+            self.title += data
+        if self._cur is not None:
+            self._cur.append(data)
+
+
+def lib_fetch_url(url):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+    })
+    with urllib.request.urlopen(req, timeout=25) as r:
+        raw = r.read(3000000)
+        charset = r.headers.get_content_charset() or "utf-8"
+        ctype = r.headers.get("Content-Type") or ""
+    text = raw.decode(charset, errors="replace")
+    if "text/plain" in ctype or "<" not in text[:2000]:
+        return "", text.strip()
+    ex = _Extractor()
+    ex.feed(text)
+    body = "\n\n".join(p for p in ex.paras if len(p) >= 40)
+    if len(body) < 200:
+        body = "\n\n".join(ex.paras)
+    return ex.title.strip(), body.strip()
+
+
+def render_library():
+    items = lib_load()
+    parts = ["<h1>Thư viện mẫu — truyện / thơ / văn</h1>",
+             "<p><a href='/'>← Trang chính</a></p>",
+             "<p>Bot đọc NGUYÊN VĂN các mẫu này khi được gọi tên, ví dụ: &#8220;đọc truyện Tấm Cám&#8221;. "
+             "Thêm/xoá ở đây là bot thấy ngay, không cần khởi động lại server.</p>"]
+    if items:
+        parts.append("<h2>Đang có %d mẫu</h2>" % len(items))
+        for it in items:
+            parts.append(
+                "<div style='border:1px solid #888;padding:8px;margin:6px 0'>"
+                "<b>%s</b> <span>[%s · %d ký tự · thêm %s]</span> "
+                "<form method='post' action='/library/delete' style='display:inline' "
+                "onsubmit=\"return confirm('Xoá mẫu này?')\">"
+                "<input type='hidden' name='id' value='%s'>"
+                "<button type='submit'>Xoá</button></form></div>"
+                % (esc(it.get("title", "")), esc(LIB_TYPES.get(it.get("type", "khac"), "Văn bản")),
+                   len(it.get("content", "")), esc(str(it.get("created_at", ""))[:10]),
+                   esc(it.get("id", ""))))
+    else:
+        parts.append("<p>Thư viện đang trống.</p>")
+    options = "".join("<option value='%s'>%s</option>" % (k, v) for k, v in LIB_TYPES.items())
+    parts.append(
+        "<h2>Thêm bằng cách dán văn bản</h2>"
+        "<form method='post' action='/library/add'>"
+        "<p>Tiêu đề: <input name='title' size='40' required> Loại: "
+        "<select name='type'>%s</select></p>"
+        "<p><textarea name='content' rows='12' style='width:98%%' required "
+        "placeholder='Dán nguyên văn truyện / thơ / bài viết vào đây...'></textarea></p>"
+        "<p><button type='submit'>Thêm vào thư viện</button></p></form>" % options)
+    parts.append(
+        "<h2>Thêm bằng URL</h2>"
+        "<form method='post' action='/library/import'>"
+        "<p>URL: <input name='url' size='60' required placeholder='https://...'></p>"
+        "<p>Tiêu đề (để trống = lấy tiêu đề trang): <input name='title' size='40'> Loại: "
+        "<select name='type'>%s</select></p>"
+        "<p><button type='submit'>Tải về và thêm</button></p></form>" % options)
+    return page("Thư viện — Xiaozhi Panel", "".join(parts))
+
+
+def page(title, body):
+    return (
+        "<!DOCTYPE html><html lang='vi'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>%s</title><style>%s</style></head><body><div class='wrap'>%s</div></body></html>"
+        % (esc(title), CSS, body)
+    )
+
+
+def login_page(error=""):
+    err = "<div class='err'>%s</div>" % esc(error) if error else ""
+    body = (
+        "<h1>Panel quản trị Xiaozhi</h1>%s"
+        "<div class='card'><form method='post' action='/login'>"
+        "<label>Mật khẩu</label><input type='password' name='password' autofocus>"
+        "<p><button class='btn' type='submit'>Đăng nhập</button></p>"
+        "</form></div>" % err
+    )
+    return page("Đăng nhập — Xiaozhi Panel", body)
+
+
+def select_html(name, options, current):
+    """options: list[str] hoac list[(value,label)]."""
+    norm = []
+    for o in options:
+        if isinstance(o, tuple):
+            norm.append(o)
+        else:
+            norm.append((o, o))
+    values = [v for v, _ in norm]
+    if current and current not in values:
+        norm = [(current, current + " (hiện tại)")] + norm
+    out = ["<select name='%s'>" % esc(name)]
+    for v, label in norm:
+        sel = " selected" if v == current else ""
+        out.append("<option value='%s'%s>%s</option>" % (esc(v), sel, esc(label)))
+    out.append("</select>")
+    return "".join(out)
+
+
+def datalist_html(list_id, values):
+    out = ["<datalist id='%s'>" % esc(list_id)]
+    for v in values:
+        out.append("<option value='%s'>" % esc(v))
+    out.append("</datalist>")
+    return "".join(out)
+
+
+def render_main(data, banner=""):
+    selected = data.get("selected_module", {})
+    st = container_status()
+    ota = ota_health()
+    backups = list_backups()
+    cfg_mtime_ns = os.stat(CONFIG_PATH).st_mtime_ns
+
+    asr_name = selected.get("ASR", "")
+    asr_blk = data.get("ASR", {}).get(asr_name, {}) if asr_name else {}
+    asr_model = asr_blk.get("model_name", asr_blk.get("model", ""))
+    asr_base = asr_blk.get("base_url", asr_blk.get("api_url", ""))
+    llm_name = selected.get("LLM", "")
+    llm_blk = data.get("LLM", {}).get(llm_name, {}) if llm_name else {}
+    llm_model = llm_blk.get("model_name", "")
+    llm_base = llm_blk.get("base_url", llm_blk.get("url", ""))
+    tts_name = selected.get("TTS", "")
+    tts_blk = data.get("TTS", {}).get(tts_name, {}) if tts_name else {}
+    vad_name = selected.get("VAD", "")
+    vad_blk = data.get("VAD", {}).get(vad_name, {}) if vad_name else {}
+    ws_blk = data.get("plugins", {}).get("web_search", {})
+    active_search = detect_search_preset(ws_blk)
+
+    parts = []
+    parts.append("<h1>Panel quản trị Xiaozhi <span class='small'>(%s)</span></h1>" % esc(CONFIG_PATH))
+    if DRY_RUN:
+        parts.append("<div class='warn'><b>DRY-RUN</b>: panel đang chạy trên bản copy cấu hình — lưu sẽ không restart container thật.</div>")
+    if banner:
+        parts.append(banner)
+    parts.append("<p class='small'><a href='/library'>Thư viện mẫu</a> · <a href='/logs'>Xem log container</a> · <a href='/logout'>Đăng xuất</a></p>")
+
+    # ---- Dai trang thai dang dung (ASR / LLM / TTS)
+    active_preset = detect_asr_preset(asr_blk)
+    asr_disp = ASR_PRESETS[active_preset]["label"] if active_preset in ASR_PRESETS else asr_name
+    parts.append("<div class='strip'>")
+    parts.append("<span class='chip'><span class='dot g'></span>Nghe (ASR): <b>%s</b></span>" % esc(asr_disp))
+    parts.append("<span class='chip'><span class='dot b'></span>Bộ não (LLM): <b>%s</b></span>" % esc(llm_model or llm_name))
+    parts.append("<span class='chip'><span class='dot p'></span>Giọng nói (TTS): <b>%s · %s</b></span>" % (esc(tts_name), esc(tts_blk.get("voice", ""))))
+    search_disp = SEARCH_PRESETS[active_search]["label"] if active_search in SEARCH_PRESETS else str(ws_blk.get("provider", ""))
+    parts.append("<span class='chip'><span class='dot o'></span>Tìm kiếm: <b>%s</b></span>" % esc(search_disp))
+    parts.append("</div>")
+
+    # ---- Trang thai
+    parts.append("<div class='card'><h2>Trạng thái</h2><table>")
+    parts.append("<tr><td>Container %s</td><td>%s (uptime %s)</td></tr>" % (
+        esc(CONTAINER), "Đang chạy" if st["running"] else "Không chạy — " + esc(st["status"]), esc(st["uptime"])))
+    parts.append("<tr><td>OTA health (localhost:18003)</td><td>%s</td></tr>" % (
+        "HTTP 200 — khỏe" if ota == 200 else "HTTP %s" % ota if ota else "Không gọi được"))
+    parts.append("<tr><td>Đĩa trống</td><td>%s</td></tr>" % esc(disk_free_text()))
+    parts.append("<tr><td>ASR (đầu vào)</td><td>%s — model <b>%s</b> qua %s</td></tr>" % (esc(asr_name), esc(asr_model), esc(asr_base)))
+    parts.append("<tr><td>LLM (não)</td><td>%s — model <b>%s</b> qua %s</td></tr>" % (esc(llm_name), esc(llm_model), esc(llm_base)))
+    parts.append("<tr><td>TTS (đầu ra)</td><td>%s — giọng <b>%s</b>, language %s</td></tr>" % (
+        esc(tts_name), esc(tts_blk.get("voice", "")), esc(tts_blk.get("language", "(thiếu!)"))))
+    parts.append("<tr><td>VAD</td><td>%s — min_silence %s ms</td></tr>" % (esc(vad_name), esc(vad_blk.get("min_silence_duration_ms", ""))))
+    parts.append("</table>")
+    if backups:
+        parts.append("<p class='small'>Backup gần nhất: %s</p>" % "<br>".join(
+            "%s (%s, %d bytes)" % (esc(b["name"]), esc(b["mtime_text"]), b["size"]) for b in backups[:5]))
+    parts.append("</div>")
+
+    # ---- Form cau hinh
+    parts.append("<form method='post' action='/save'>")
+    parts.append("<input type='hidden' name='cfg_mtime' value='%d'>" % cfg_mtime_ns)
+
+    parts.append("<div class='card'><h2>Nghe (ASR)</h2>")
+    parts.append("<p class='small'>Chọn engine nhận dạng giọng nói. Khi bấm Lưu &amp; Áp dụng, preset sẽ tự điền base_url, model và API key tương ứng.</p>")
+    parts.append("<div class='preset-grid'>")
+    for pid in ("groq", "chirp"):
+        p = ASR_PRESETS[pid]
+        checked = " checked" if active_preset == pid else ""
+        parts.append("<label class='preset-card'><input type='radio' class='preset-radio' name='asr_preset' value='%s'%s>" % (pid, checked))
+        parts.append("<span class='preset-name'>%s</span>" % esc(p["label"]))
+        if active_preset == pid:
+            parts.append("<span class='pbadge on'>Đang dùng</span>")
+        if not p["ready"]:
+            parts.append("<span class='pbadge off'>Chưa sẵn sàng</span>")
+        parts.append("<span class='preset-traits'>%s</span>" % esc(p["traits"]))
+        if not p["ready"]:
+            parts.append("<span class='preset-reason'>%s</span>" % esc(p["reason"]))
+        parts.append("</label>")
+    checked = " checked" if active_preset == "custom" else ""
+    parts.append("<label class='preset-card'><input type='radio' class='preset-radio' name='asr_preset' value='custom'%s>" % checked)
+    parts.append("<span class='preset-name'>Tùy chỉnh</span>")
+    if active_preset == "custom":
+        parts.append("<span class='pbadge on'>Đang dùng</span>")
+    parts.append("<span class='preset-traits'>Tự nhập model, base_url và API key ở phần dưới</span>")
+    parts.append("</label>")
+    parts.append("</div>")
+    parts.append("<div class='custom-asr-fields subbox'>")
+    parts.append("<p class='small'><b>Phần tùy chỉnh</b> — chỉ áp dụng khi chọn preset Tùy chỉnh ở trên.</p>")
+    parts.append("<label>Model nhận dạng giọng nói</label>")
+    parts.append(select_html("asr_model", ASR_MODEL_OPTIONS, str(asr_model)))
+    parts.append("<label>hoặc nhập model khác</label><input type='text' name='asr_model_custom' placeholder='để trống = dùng lựa chọn ở trên'>")
+    parts.append("<label>base_url (mặc định đi qua proxy ép language=vi)</label>")
+    parts.append("<input type='text' name='asr_base_url' value='%s'>" % esc(asr_base))
+    parts.append("<p class='small'>Ngôn ngữ nhận dạng: <b>tiếng Việt (vi)</b> — do proxy ASR ép cứng, không đổi ở đây.</p>")
+    parts.append("<label>Thay API key mới cho ASR <span class='badge'>%s</span></label>"
+                 % ("đã có key" if asr_blk.get("api_key") else "chưa có key"))
+    parts.append("<input type='password' name='asr_apikey' placeholder='để trống = giữ nguyên key cũ' autocomplete='new-password'>")
+    parts.append("</div>")
+    parts.append("</div>")
+
+    parts.append("<div class='card'><h2>Bộ não (LLM)</h2>")
+    if llm_blk.get("type") != "openai":
+        parts.append("<div class='warn'>LLM hiện dùng provider type=<b>%s</b> (không phải openai). "
+                     "Panel chỉ hiển thị, không ghi đè các trường của provider này.<br>"
+                     "Model hiện tại: <b>%s</b> · base_url: %s</div>"
+                     % (esc(llm_blk.get("type", "?")), esc(llm_model), esc(llm_base)))
+    else:
+        parts.append("<label>Model</label>")
+        parts.append(select_html("llm_model", LLM_MODEL_OPTIONS, str(llm_model)))
+        parts.append("<label>hoặc nhập model khác</label><input type='text' name='llm_model_custom' placeholder='để trống = dùng lựa chọn ở trên'>")
+        parts.append("<label>base_url (route)</label>")
+        parts.append(select_html("llm_base_url", LLM_BASE_OPTIONS, str(llm_base)))
+        parts.append("<label>hoặc nhập base_url khác</label><input type='text' name='llm_base_url_custom' placeholder='để trống = dùng lựa chọn ở trên'>")
+        parts.append("<label>Thay API key mới cho LLM <span class='badge'>%s</span></label>"
+                     % ("đã có key" if llm_blk.get("api_key") else "chưa có key"))
+        parts.append("<input type='password' name='llm_apikey' placeholder='để trống = giữ nguyên key cũ' autocomplete='new-password'>")
+    parts.append("</div>")
+
+    parts.append("<div class='card'><h2>Giọng nói (TTS)</h2>")
+    parts.append("<p class='small'>Chọn provider đang dùng và giọng đọc. <b>Cảnh báo:</b> trường <b>language</b> "
+                 "quyết định ngôn ngữ bot trả lời — để trống là bot bị ép trả lời tiếng Trung, panel sẽ chặn không cho lưu.</p>")
+    for name, blk in (data.get("TTS", {}) or {}).items():
+        if not isinstance(blk, dict):
+            continue
+        checked = " checked" if name == tts_name else ""
+        parts.append("<fieldset><legend><label style='display:inline'><input type='radio' name='tts_provider' value='%s'%s> %s (type: %s)</label></legend>"
+                     % (esc(name), checked, esc(name), esc(blk.get("type", ""))))
+        sugg = TTS_VOICE_SUGGESTIONS.get(name, [])
+        list_id = "voices_" + name
+        parts.append("<label>Giọng đọc</label><input type='text' name='voice_%s' value='%s' list='%s'>%s"
+                     % (esc(name), esc(blk.get("voice", "")), esc(list_id), datalist_html(list_id, sugg)))
+        parts.append("<label>language (bắt buộc, mặc định: Tiếng Việt)</label>")
+        parts.append("<input type='text' name='language_%s' value='%s'>" % (esc(name), esc(blk.get("language", DEFAULT_TTS_LANGUAGE))))
+        parts.append("<p class='small'>format: %s · model: %s</p>" % (esc(blk.get("format", "—")), esc(blk.get("model", "—"))))
+        parts.append("<label>Thay API key mới <span class='badge'>%s</span></label>"
+                     % ("đã có key" if blk.get("api_key") else "không dùng key / chưa có"))
+        parts.append("<input type='password' name='apikey_%s' placeholder='để trống = giữ nguyên' autocomplete='new-password'>" % esc(name))
+        parts.append("</fieldset>")
+    parts.append("</div>")
+
+    parts.append("<div class='card'><h2>Tìm kiếm web</h2>")
+    parts.append("<p class='small'>Chọn nguồn tìm kiếm cho công cụ web_search. SearXNG chạy trên máy mail (IP Việt Nam sạch) — dữ liệu Việt đầy đủ nhất. Tavily là API dự phòng, key đang lưu sẵn trong cấu hình.</p>")
+    parts.append("<div class='preset-grid'>")
+    for pid in ("searxng", "tavily", "bing"):
+        p = SEARCH_PRESETS[pid]
+        checked = " checked" if active_search == pid else ""
+        parts.append("<label class='preset-card'><input type='radio' class='preset-radio' name='search_preset' value='%s'%s>" % (pid, checked))
+        parts.append("<span class='preset-name'>%s</span>" % esc(p["label"]))
+        if active_search == pid:
+            parts.append("<span class='pbadge on'>Đang dùng</span>")
+        parts.append("<span class='preset-traits'>%s</span>" % esc(p["traits"]))
+        parts.append("</label>")
+    parts.append("</div></div>")
+
+    parts.append("<div class='card'><h2>Khác</h2>")
+    parts.append("<label>VAD — min_silence_duration_ms (300–1000)</label>")
+    parts.append("<input type='number' name='vad_min_silence' min='300' max='1000' value='%s'>" % esc(vad_blk.get("min_silence_duration_ms", 500)))
+    parts.append("<label>Prompt persona (Nghé)</label>")
+    parts.append("<textarea name='prompt_text' rows='14'>%s</textarea>" % esc(data.get("prompt", "")))
+    parts.append("<p><button class='btn' type='submit'>Lưu &amp; Áp dụng (tự backup + restart + kiểm tra)</button></p>")
+    parts.append("</div>")
+    parts.append("</form>")
+
+    # ---- Khoi phuc backup
+    parts.append("<div class='card'><h2>Khôi phục backup</h2>")
+    if backups:
+        parts.append("<form method='post' action='/restore'><label>Chọn bản backup (.bak-*)</label><select name='backup_name'>")
+        for b in backups:
+            parts.append("<option value='%s'>%s (%s)</option>" % (esc(b["name"]), esc(b["name"]), esc(b["mtime_text"])))
+        parts.append("</select><p><button class='btn danger' type='submit'>Khôi phục bản này</button></p></form>")
+        parts.append("<p class='small'>Trước khi khôi phục, panel tự backup trạng thái hiện tại (tag pre-restore) để còn đường quay lại.</p>")
+    else:
+        parts.append("<p class='small'>Chưa có bản backup nào.</p>")
+    parts.append("</div>")
+
+    return page("Panel quản trị Xiaozhi", "".join(parts))
+
+
+def result_page(title, ok, lines, extra_html=""):
+    cls = "ok" if ok else "err"
+    body = "<h1>%s</h1><div class='%s'>%s</div>%s<p><a href='/'>← Về trang chính</a></p>" % (
+        esc(title), cls, "<br>".join(esc(x) for x in lines), extra_html)
+    return page(title, body)
+
+
+# ---------------------------------------------------------------- HTTP handler
+class Handler(BaseHTTPRequestHandler):
+    server_version = "XiaozhiPanel/1.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    # -- helpers
+    def send_html(self, body, status=200, extra_headers=None):
+        data = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def redirect(self, loc, extra_headers=None):
+        headers = {"Location": loc}
+        if extra_headers:
+            headers.update(extra_headers)
+        self.send_html("", status=303, extra_headers=headers)
+
+    def session_ok(self):
+        cookie = self.headers.get("Cookie", "") or ""
+        token = None
+        for part in cookie.split(";"):
+            part = part.strip()
+            if part.startswith("panel_session="):
+                token = part.split("=", 1)[1]
+        return bool(token) and SESSIONS.get(token, 0) > time.time()
+
+    def read_form(self):
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        raw = self.rfile.read(length).decode("utf-8", "replace")
+        qs = parse_qs(raw, keep_blank_values=True)
+        return {k: v[0] for k, v in qs.items()}
+
+    # -- routes
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/login":
+            self.send_html(login_page())
+            return
+        if not self.session_ok():
+            self.redirect("/login")
+            return
+        if path == "/logout":
+            cookie = self.headers.get("Cookie", "") or ""
+            for part in cookie.split(";"):
+                part = part.strip()
+                if part.startswith("panel_session="):
+                    SESSIONS.pop(part.split("=", 1)[1], None)
+            self.redirect("/login", {"Set-Cookie": "panel_session=; Path=/; Max-Age=0"})
+            return
+        if path == "/":
+            try:
+                _, data = read_config()
+                self.send_html(render_main(data))
+            except Exception as e:
+                self.send_html(result_page("Lỗi đọc cấu hình", False, [str(e)]), status=500)
+            return
+        if path == "/logs":
+            try:
+                logs = container_logs(100)
+            except Exception as e:
+                logs = "Lỗi lấy log: %s" % e
+            body = ("<h1>Log container %s (100 dòng cuối)</h1>"
+                    "<p><a href='/logs'>Làm mới</a> · <a href='/'>← Trang chính</a></p><pre>%s</pre>"
+                    % (esc(CONTAINER), esc(logs)))
+            self.send_html(page("Log — Xiaozhi Panel", body))
+            return
+        if path == "/library":
+            try:
+                self.send_html(render_library())
+            except Exception as e:
+                self.send_html(result_page("Lỗi thư viện", False, [str(e)]), status=500)
+            return
+        self.send_html(result_page("404", False, ["Không tìm thấy trang."]), status=404)
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if path == "/login":
+            form = self.read_form()
+            if check_password(form.get("password", "")):
+                token = secrets.token_urlsafe(32)
+                SESSIONS[token] = time.time() + 12 * 3600
+                oplog("LOGIN ok")
+                self.redirect("/", {"Set-Cookie": "panel_session=%s; Path=/; HttpOnly; SameSite=Lax" % token})
+            else:
+                oplog("LOGIN fail")
+                time.sleep(0.5)
+                self.send_html(login_page("Sai mật khẩu."), status=401)
+            return
+        if not self.session_ok():
+            self.redirect("/login")
+            return
+        if path == "/save":
+            form = self.read_form()
+            with SAVE_LOCK:
+                try:
+                    current_ns = os.stat(CONFIG_PATH).st_mtime_ns
+                    if str(current_ns) != str(form.get("cfg_mtime", "")):
+                        self.send_html(result_page(
+                            "Cấu hình đã bị sửa bên ngoài", False,
+                            ["File cấu hình đã thay đổi kể từ lúc bạn tải trang (có tiến trình khác vừa sửa).",
+                             "Hãy tải lại trang chính để lấy giá trị mới nhất rồi mới lưu, tránh ghi đè mất thay đổi."]))
+                        return
+                    ok, notes, changed, backup_path = apply_save(form)
+                    lines = ["Đã lưu và áp dụng xong."]
+                    if changed:
+                        lines.append("Các trường đã đổi: " + "; ".join(changed))
+                    else:
+                        lines.append("Không có trường nào thay đổi so với cấu hình hiện tại (vẫn backup + restart để áp dụng sạch).")
+                    lines.append("Backup trước khi lưu: " + os.path.basename(backup_path))
+                    lines += notes
+                    try:
+                        tail = container_logs(40)
+                    except Exception:
+                        tail = ""
+                    extra = "<h2>Log khởi động gần nhất</h2><pre>%s</pre>" % esc(tail)
+                    self.send_html(result_page("Lưu & Áp dụng", True, lines, extra))
+                except SaveError as e:
+                    self.send_html(result_page("Lưu thất bại", False, [str(e)]))
+                except Exception as e:
+                    self.send_html(result_page("Lỗi không mong muốn", False, [str(e)]), status=500)
+            return
+        if path == "/restore":
+            form = self.read_form()
+            with SAVE_LOCK:
+                try:
+                    safety = apply_restore(form.get("backup_name", ""))
+                    lines = ["Đã khôi phục từ backup: " + form.get("backup_name", ""),
+                             "Bản an toàn trước khôi phục: " + os.path.basename(safety)]
+                    self.send_html(result_page("Khôi phục backup", True, lines))
+                except SaveError as e:
+                    self.send_html(result_page("Khôi phục thất bại", False, [str(e)]))
+                except Exception as e:
+                    self.send_html(result_page("Lỗi không mong muốn", False, [str(e)]), status=500)
+            return
+        if path == "/library/add":
+            form = self.read_form()
+            title = form.get("title", "").strip()
+            content = form.get("content", "").strip()
+            if not title or len(content) < 20:
+                self.send_html(result_page("Thiếu nội dung", False, ["Cần tiêu đề và nội dung ít nhất 20 ký tự."]))
+                return
+            lib_add(title, form.get("type", "khac"), content[:LIB_MAX_CHARS], "paste")
+            oplog("LIBRARY add paste: %s" % title)
+            self.redirect("/library")
+            return
+        if path == "/library/import":
+            form = self.read_form()
+            url = form.get("url", "").strip()
+            if not (url.startswith("http://") or url.startswith("https://")):
+                self.send_html(result_page("URL không hợp lệ", False, ["URL phải bắt đầu bằng http:// hoặc https://"]))
+                return
+            try:
+                ftitle, text = lib_fetch_url(url)
+            except Exception as e:
+                self.send_html(result_page("Không tải được URL", False, [str(e)]))
+                return
+            title = form.get("title", "").strip() or ftitle or url
+            if len(text) < 100:
+                self.send_html(result_page("Không trích được nội dung", False, ["Trang đích chỉ trích được %d ký tự. Hãy thử copy văn bản rồi dán trực tiếp." % len(text)]))
+                return
+            lib_add(title, form.get("type", "khac"), text[:LIB_MAX_CHARS], url)
+            oplog("LIBRARY import url: %s" % url)
+            self.redirect("/library")
+            return
+        if path == "/library/delete":
+            form = self.read_form()
+            lib_save([it for it in lib_load() if it.get("id") != form.get("id", "")])
+            oplog("LIBRARY delete: %s" % form.get("id", ""))
+            self.redirect("/library")
+            return
+        self.send_html(result_page("404", False, ["Không tìm thấy trang."]), status=404)
+
+
+def main():
+    try:
+        load_auth()
+    except Exception as e:
+        print("Không đọc được auth file %s: %s" % (AUTH_FILE, e), flush=True)
+        sys.exit(1)
+    server = ThreadingHTTPServer((BIND_HOST, PORT), Handler)
+    print("Xiaozhi panel listening on %s:%d (config=%s, dry_run=%s)" % (BIND_HOST, PORT, CONFIG_PATH, DRY_RUN), flush=True)
+    oplog("PANEL start bind=%s:%d config=%s dry_run=%s" % (BIND_HOST, PORT, CONFIG_PATH, DRY_RUN))
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

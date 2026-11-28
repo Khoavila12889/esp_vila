@@ -1,0 +1,57 @@
+# Docker安装Server
+
+version: '3'
+services:
+  xiaozhi-esp32-server:
+    image: ghcr.nju.edu.cn/xinnan-tech/xiaozhi-esp32-server:server_latest
+    container_name: xiaozhi-esp32-server
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: always
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      - TZ=Asia/Ho_Chi_Minh
+    ports:
+      # ws服务端
+      - "18000:8000"
+      # http服务的端口，用于简单OTA接口(单服务部署)，以及视觉分析接口
+      - "18003:8003"
+    volumes:
+      # 配置文件目录
+      - ./data:/opt/xiaozhi-esp32-server/data
+      - ./patches/play_music.py:/opt/xiaozhi-esp32-server/plugins_func/functions/play_music.py
+      - ./patches/current_time.py:/opt/xiaozhi-esp32-server/core/utils/current_time.py
+      - ./patches/connection.py:/opt/xiaozhi-esp32-server/core/connection.py
+      - ./patches/llm_openai.py:/opt/xiaozhi-esp32-server/core/providers/llm/openai/openai.py
+      - ./patches/play_music_online.py:/opt/xiaozhi-esp32-server/plugins_func/functions/play_music_online.py
+      - ./patches/web_search.py:/opt/xiaozhi-esp32-server/plugins_func/functions/web_search.py
+      - ./patches/get_news_from_newsnow.py:/opt/xiaozhi-esp32-server/plugins_func/functions/get_news_from_newsnow.py
+      - ./patches/play_radio.py:/opt/xiaozhi-esp32-server/plugins_func/functions/play_radio.py
+      - ./patches/library.py:/opt/xiaozhi-esp32-server/plugins_func/functions/library.py
+      - ./patches/speed_control.py:/opt/xiaozhi-esp32-server/plugins_func/functions/speed_control.py
+      - ./patches/tts_base.py:/opt/xiaozhi-esp32-server/core/providers/tts/base.py
+      # 模型文件挂接，很重要
+      - ./models/SenseVoiceSmall/model.pt:/opt/xiaozhi-esp32-server/models/SenseVoiceSmall/model.pt
+
+  music-mcp:
+    image: ghcr.nju.edu.cn/xinnan-tech/xiaozhi-esp32-server:server_latest
+    container_name: xiaozhi-music-mcp
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: always
+    environment:
+      - TZ=Asia/Ho_Chi_Minh
+      - PYTHONDONTWRITEBYTECODE=1
+      - RESOLVER_URL=http://100.112.124.91:8770
+      - RESOLVER_TOKEN_FILE=/opt/xiaozhi-esp32-server/data/.resolver_token
+    volumes:
+      - ./data:/opt/xiaozhi-esp32-server/data
+      - ./music_mcp:/opt/music_mcp:ro
+    command: ["python3", "/opt/music_mcp/music_mcp_server.py"]

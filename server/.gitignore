@@ -1,0 +1,28 @@
+# --- Secrets: NEVER commit ---
+data/.config.yaml
+data/.config.yaml.bak*
+panel/asr_keys.json
+panel/auth.json
+*.pem
+*password*.txt
+sa.json
+key.txt
+.env
+# --- Runtime data ---
+data/library.json
+data/library_audio/
+data/music/
+data/music_cache/
+data/radio/
+data/*.log
+panel/panel.log
+# --- Models (GB-sized binaries) ---
+models/
+# --- Backups & junk ---
+*.bak*
+__pycache__/
+*.pyc
+data/.resolver_token
+data/vosk/
+data/asrtest/
+music_mcp/yt_dlp_lib/
