@@ -16,6 +16,8 @@ import glob
 import shutil
 import hashlib
 import secrets
+import re
+import struct
 import threading
 import subprocess
 import urllib.request
@@ -704,6 +706,28 @@ a{color:#7cc0ff}
 form:has(.preset-radio[value="groq"]:checked) .custom-asr-fields,
 form:has(.preset-radio[value="chirp"]:checked) .custom-asr-fields{display:none}
 .subbox{border:1px dashed #33456b;border-radius:10px;padding:6px 12px 12px;margin-top:12px}
+
+/* [GF-APK] Mobile + thu vien audio */
+.libcard{background:#171e2e;border:1px solid #26314a;border-radius:10px;padding:12px;margin:8px 0}
+.libcard .meta{color:#8fa1bd;font-size:13px}
+.libactions{margin-top:8px;display:flex;gap:8px;flex-wrap:wrap}
+.abtn{background:#23406b;color:#e8ecf3;border:1px solid #33456b;border-radius:8px;padding:10px 14px;font-size:15px;cursor:pointer}
+.abtn:active{background:#2b5285}
+.audiorow{border-top:1px dashed #33456b;padding:10px 0}
+.audiorow .ainfo{font-size:14px;margin-bottom:6px}
+.audiorow audio{width:100%;height:40px}
+.dlbtn{display:inline-block;margin-top:6px;background:#14532d;color:#d1fae5;border-radius:8px;padding:9px 14px;font-size:14px;text-decoration:none}
+.libtabs{position:sticky;top:0;z-index:5;display:flex;gap:6px;background:#0f1420;padding:8px 0}
+.libtabs button{flex:1;background:#171e2e;color:#aebbd2;border:1px solid #26314a;border-radius:8px;padding:12px 4px;font-size:15px;cursor:pointer}
+.libtabs button.on{background:#2b6cb0;color:#fff;border-color:#2b6cb0}
+@media (max-width:768px){
+  .wrap{padding:10px}
+  h1{font-size:20px} h2{font-size:17px}
+  input[type=text],input[type=password],input[type=number],select,textarea{font-size:16px;padding:13px 12px}
+  .btn{width:100%;padding:15px}
+  .card{padding:12px}
+  pre{font-size:11px}
+}
 """
 
 
@@ -809,45 +833,272 @@ def lib_fetch_url(url):
     return ex.title.strip(), body.strip()
 
 
+# ===================== [GF-APK] Audio thu vien =====================
+LIB_AUDIO_DIR = os.path.join(os.path.dirname(CONFIG_PATH), "library_audio")
+CONTAINER_DATA = "/opt/xiaozhi-esp32-server/data"
+RENDER_JOBS = {}
+RENDER_LOCK = threading.Lock()
+
+
+def lib_chunks(content):
+    """Cat noi dung thanh doan <=400 ky tu - KHOP thuat toan cua bot (library.py)."""
+    paras = [p.strip() for p in re.split(r"\n\s*\n", content) if p.strip()]
+    out, cur = [], ""
+    for p in paras:
+        if len(p) > 400:
+            if cur:
+                out.append(cur)
+                cur = ""
+            sents = re.split(r"(?<=[.!?…])\s+", p)
+            for sn in sents:
+                if len(cur) + len(sn) + 1 <= 400:
+                    cur = (cur + " " + sn).strip()
+                else:
+                    if cur:
+                        out.append(cur)
+                    cur = sn
+            continue
+        if len(cur) + len(p) + 2 <= 400:
+            cur = (cur + "\n" + p).strip() if cur else p
+        else:
+            if cur:
+                out.append(cur)
+            cur = p
+    if cur:
+        out.append(cur)
+    return out
+
+
+def lib_tts_block():
+    _, data = read_config()
+    name = (data.get("selected_module", {}) or {}).get("TTS", "")
+    blk = (data.get("TTS", {}) or {}).get(name, {}) or {}
+    return name, blk
+
+
+def lib_cache_key(item):
+    _, blk = lib_tts_block()
+    raw = blk.get("speed", blk.get("speech_rate", ""))
+    try:
+        speed_s = str(float(raw))
+    except Exception:
+        speed_s = str(raw)
+    h = hashlib.sha256()
+    h.update(("%s|%s|%s|" % (blk.get("model", "?"), blk.get("voice", "?"), speed_s)).encode("utf-8"))
+    h.update(item.get("content", "").encode("utf-8"))
+    return h.hexdigest()[:16]
+
+
+def lib_audio_files(item):
+    base = os.path.join(LIB_AUDIO_DIR, item.get("id", ""))
+    if not os.path.isdir(base):
+        return []
+    cand = os.path.join(base, lib_cache_key(item))
+    if not os.path.isdir(cand):
+        subs = [os.path.join(base, d) for d in os.listdir(base) if os.path.isdir(os.path.join(base, d))]
+        if not subs:
+            return []
+        cand = max(subs, key=lambda d: len(os.listdir(d)))
+    by_idx = {}
+    for f in sorted(os.listdir(cand)):
+        m = re.match(r"chunk-(\d+)\.(ogg|mp3)$", f)
+        if m:
+            idx = int(m.group(1))
+            if idx not in by_idx or m.group(2) == "ogg":
+                by_idx[idx] = (idx, os.path.join(cand, f), m.group(2))
+    return [by_idx[k] for k in sorted(by_idx)]
+
+
+def ogg_duration_s(path):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 200000))
+            data = f.read()
+        idx = data.rfind(b"OggS")
+        if idx < 0 or idx + 14 > len(data):
+            return None
+        return round(struct.unpack("<Q", data[idx + 6:idx + 14])[0] / 48000.0, 1)
+    except Exception:
+        return None
+
+
+def lib_audio_info(item):
+    files = lib_audio_files(item)
+    chunks = [{"chunk": idx, "ext": ext,
+               "size_kb": round(os.path.getsize(pth) / 1024.0, 1),
+               "duration_s": ogg_duration_s(pth) if ext == "ogg" else None}
+              for idx, pth, ext in files]
+    _, blk = lib_tts_block()
+    return {"id": item.get("id"), "title": item.get("title"),
+            "total_chunks": len(lib_chunks(item.get("content", ""))),
+            "have": len(chunks), "chunks": chunks,
+            "voice": blk.get("voice", ""), "model": blk.get("model", "")}
+
+
+def _render_run(item_id):
+    def upd(**kw):
+        with RENDER_LOCK:
+            RENDER_JOBS.setdefault(item_id, {}).update(kw)
+    try:
+        item = next((it for it in lib_load() if it.get("id") == item_id), None)
+        if not item:
+            upd(state="error", error="Khong tim thay muc")
+            return
+        name, blk = lib_tts_block()
+        if blk.get("type") != "openai":
+            upd(state="error", error="Provider %s (type %s) chua ho tro tao audio tu Panel" % (name, blk.get("type")))
+            return
+        chunks = lib_chunks(item.get("content", ""))
+        rel = "library_audio/%s/%s" % (item_id, lib_cache_key(item))
+        d = os.path.join(os.path.dirname(CONFIG_PATH), rel)
+        os.makedirs(d, exist_ok=True)
+        upd(state="running", done=0, total=len(chunks), error="")
+        for i, text in enumerate(chunks):
+            ogg = os.path.join(d, "chunk-%03d.ogg" % i)
+            if os.path.exists(ogg) and os.path.getsize(ogg) > 1024:
+                upd(done=i + 1)
+                continue
+            payload = {"model": blk.get("model"), "input": text,
+                       "voice": blk.get("voice"), "response_format": "mp3"}
+            try:
+                payload["speed"] = float(blk.get("speed", 1))
+            except Exception:
+                pass
+            req = urllib.request.Request(
+                blk.get("api_url"), data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json",
+                         "Authorization": "Bearer %s" % blk.get("api_key", "")})
+            with urllib.request.urlopen(req, timeout=90) as r:
+                audio = r.read()
+            tmpn = "chunk-%03d.tmp.mp3" % i
+            with open(os.path.join(d, tmpn), "wb") as f:
+                f.write(audio)
+            crel = "%s/%s" % (CONTAINER_DATA, rel)
+            run_cmd(["docker", "exec", CONTAINER, "ffmpeg", "-nostdin", "-y", "-i",
+                     "%s/%s" % (crel, tmpn), "-vn", "-c:a", "libopus", "-b:a", "24k",
+                     "-ar", "16000", "-ac", "1", "%s/chunk-%03d.ogg" % (crel, i)], timeout=120)
+            if not (os.path.exists(ogg) and os.path.getsize(ogg) > 1024):
+                raise RuntimeError("nen opus loi o doan %d" % (i + 1))
+            os.remove(os.path.join(d, tmpn))
+            upd(done=i + 1)
+        upd(state="done")
+        oplog("LIBRARY render done: %s (%d doan)" % (item.get("title"), len(chunks)))
+    except Exception as e:
+        upd(state="error", error=str(e))
+        oplog("LIBRARY render error %s: %s" % (item_id, e))
+
+
+def start_render(item_id):
+    with RENDER_LOCK:
+        if RENDER_JOBS.get(item_id, {}).get("state") == "running":
+            return False
+        RENDER_JOBS[item_id] = {"state": "running", "done": 0, "total": 0, "error": ""}
+    threading.Thread(target=_render_run, args=(item_id,), daemon=True).start()
+    return True
+
+
+LIB_JS = """
+<script>
+function showLibTab(n){
+  for(var i=0;i<3;i++){
+    document.getElementById('libtab'+i).style.display = (i===n)?'block':'none';
+    document.getElementById('libbtn'+i).className = (i===n)?'on':'';
+  }
+}
+function fmtDur(s){ if(s===null||s===undefined) return ''; var m=Math.floor(s/60), r=Math.round(s%60); return ' \u00b7 '+(m>0?(m+' ph\u00fat '):'')+r+' gi\u00e2y'; }
+function toggleAudio(btn, id){
+  var box = document.getElementById('audio-'+id);
+  if(box.style.display!=='none'){ box.style.display='none'; return; }
+  box.style.display='block';
+  if(box.dataset.loaded) return;
+  box.innerHTML = '<p class="small">\u0110ang t\u1ea3i danh s\u00e1ch \u0111o\u1ea1n\u2026</p>';
+  fetch('/library/audio?item='+id).then(function(r){return r.json()}).then(function(j){
+    box.dataset.loaded = '1';
+    if(j.error){ box.innerHTML = '<p class="small">L\u1ed7i: '+j.error+'</p>'; return; }
+    var h = '<p class="small">Gi\u1ecdng: '+j.voice+' \u00b7 \u0110\u00e3 c\u00f3 '+j.have+'/'+j.total_chunks+' \u0111o\u1ea1n</p>';
+    j.chunks.forEach(function(c){
+      var url = '/library/audio/file?item='+id+'&chunk='+c.chunk;
+      h += '<div class="audiorow"><div class="ainfo">\u0110o\u1ea1n '+(c.chunk+1)+' \u00b7 '+c.size_kb+' KB'+fmtDur(c.duration_s)+'</div>'
+         + '<audio controls preload="none" src="'+url+'"></audio>'
+         + '<a class="dlbtn" href="'+url+'&dl=1">\u2b07 T\u1ea3i \u0111o\u1ea1n '+(c.chunk+1)+'</a></div>';
+    });
+    if(j.have < j.total_chunks){
+      h += '<p><button class="abtn" onclick="startRender(this,\''+id+'\')">\U0001f399 T\u1ea1o audio tr\u01b0\u1edbc ('+j.have+'/'+j.total_chunks+' \u0111o\u1ea1n)</button></p>';
+    }
+    box.innerHTML = h;
+  }).catch(function(e){ box.innerHTML = '<p class="small">L\u1ed7i t\u1ea3i: '+e+'</p>'; });
+}
+function startRender(btn, id){
+  btn.disabled = true; btn.textContent = '\u0110ang t\u1ea1o audio\u2026';
+  fetch('/library/render', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:'item='+encodeURIComponent(id)})
+    .then(function(r){return r.json()}).then(function(){
+      var iv = setInterval(function(){
+        fetch('/library/render/status?item='+id).then(function(r){return r.json()}).then(function(j){
+          if(j.state==='running'){ btn.textContent = '\u0110ang t\u1ea1o\u2026 '+j.done+'/'+j.total+' \u0111o\u1ea1n'; }
+          else { clearInterval(iv);
+            if(j.state==='done'){ btn.textContent='\u0110\u00e3 t\u1ea1o xong \u2714'; var box=document.getElementById('audio-'+id); delete box.dataset.loaded; box.style.display='none'; }
+            else { btn.textContent = 'L\u1ed7i: '+(j.error||j.state); btn.disabled=false; }
+          }
+        });
+      }, 2000);
+    });
+}
+</script>
+"""
+
+
 def render_library():
     items = lib_load()
     parts = ["<h1>Thư viện mẫu — truyện / thơ / văn</h1>",
              "<p><a href='/'>← Trang chính</a></p>",
              "<p>Bot đọc NGUYÊN VĂN các mẫu này khi được gọi tên, ví dụ: &#8220;đọc truyện Tấm Cám&#8221;. "
              "Thêm/xoá ở đây là bot thấy ngay, không cần khởi động lại server.</p>"]
+    parts.append("<div class='libtabs'>"
+                 "<button id='libbtn0' class='on' onclick='showLibTab(0)'>Danh sách</button>"
+                 "<button id='libbtn1' onclick='showLibTab(1)'>Thêm truyện/thơ</button>"
+                 "<button id='libbtn2' onclick='showLibTab(2)'>Thêm URL</button></div>")
+    parts.append("<div id='libtab0'>")
     if items:
         parts.append("<h2>Đang có %d mẫu</h2>" % len(items))
         for it in items:
+            iid = esc(it.get("id", ""))
             parts.append(
-                "<div style='border:1px solid #888;padding:8px;margin:6px 0'>"
-                "<b>%s</b> <span>[%s · %d ký tự · thêm %s]</span> "
+                "<div class='libcard'><b>%s</b> <span class='meta'>[%s · %d ký tự · thêm %s]</span>"
+                "<div class='libactions'>"
+                "<button class='abtn' onclick='toggleAudio(this,\"%s\")'>🔊 Audio</button>"
                 "<form method='post' action='/library/delete' style='display:inline' "
                 "onsubmit=\"return confirm('Xoá mẫu này?')\">"
                 "<input type='hidden' name='id' value='%s'>"
-                "<button type='submit'>Xoá</button></form></div>"
+                "<button class='abtn' type='submit'>Xoá</button></form></div>"
+                "<div class='audiobox' id='audio-%s' style='display:none'></div></div>"
                 % (esc(it.get("title", "")), esc(LIB_TYPES.get(it.get("type", "khac"), "Văn bản")),
                    len(it.get("content", "")), esc(str(it.get("created_at", ""))[:10]),
-                   esc(it.get("id", ""))))
+                   iid, iid, iid))
     else:
         parts.append("<p>Thư viện đang trống.</p>")
+    parts.append("</div>")
     options = "".join("<option value='%s'>%s</option>" % (k, v) for k, v in LIB_TYPES.items())
     parts.append(
+        "<div id='libtab1' style='display:none'>"
         "<h2>Thêm bằng cách dán văn bản</h2>"
         "<form method='post' action='/library/add'>"
         "<p>Tiêu đề: <input name='title' size='40' required> Loại: "
         "<select name='type'>%s</select></p>"
         "<p><textarea name='content' rows='12' style='width:98%%' required "
         "placeholder='Dán nguyên văn truyện / thơ / bài viết vào đây...'></textarea></p>"
-        "<p><button type='submit'>Thêm vào thư viện</button></p></form>" % options)
+        "<p><button type='submit'>Thêm vào thư viện</button></p></form></div>" % options)
     parts.append(
+        "<div id='libtab2' style='display:none'>"
         "<h2>Thêm bằng URL</h2>"
         "<form method='post' action='/library/import'>"
         "<p>URL: <input name='url' size='60' required placeholder='https://...'></p>"
         "<p>Tiêu đề (để trống = lấy tiêu đề trang): <input name='title' size='40'> Loại: "
         "<select name='type'>%s</select></p>"
-        "<p><button type='submit'>Tải về và thêm</button></p></form>" % options)
+        "<p><button type='submit'>Tải về và thêm</button></p></form></div>" % options)
+    parts.append(LIB_JS)
     return page("Thư viện — Xiaozhi Panel", "".join(parts))
-
 
 def page(title, body):
     return (
@@ -1117,6 +1368,45 @@ class Handler(BaseHTTPRequestHandler):
                 token = part.split("=", 1)[1]
         return bool(token) and SESSIONS.get(token, 0) > time.time()
 
+
+    def send_json(self, obj, status=200):
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def send_audio_file(self, path, ext, download, idx):
+        size = os.path.getsize(path)
+        start, end, status = 0, size - 1, 200
+        m = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "") or "")
+        if m:
+            if m.group(1):
+                start = int(m.group(1))
+            if m.group(2):
+                end = min(int(m.group(2)), size - 1)
+            status = 206
+        length = end - start + 1
+        self.send_response(status)
+        self.send_header("Content-Type", "audio/ogg" if ext == "ogg" else "audio/mpeg")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        if status == 206:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+        if download:
+            self.send_header("Content-Disposition", "attachment; filename=\"doan-%03d.%s\"" % (idx + 1, ext))
+        self.end_headers()
+        with open(path, "rb") as f:
+            f.seek(start)
+            remain = length
+            while remain > 0:
+                data = f.read(min(65536, remain))
+                if not data:
+                    break
+                self.wfile.write(data)
+                remain -= len(data)
+
     def read_form(self):
         length = int(self.headers.get("Content-Length", "0") or "0")
         raw = self.rfile.read(length).decode("utf-8", "replace")
@@ -1162,6 +1452,51 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_html(render_library())
             except Exception as e:
                 self.send_html(result_page("Lỗi thư viện", False, [str(e)]), status=500)
+            return
+
+        if path == "/library/audio":
+            qs = parse_qs(urlparse(self.path).query)
+            item = next((it for it in lib_load() if it.get("id") == (qs.get("item", [""])[0])), None)
+            if not item:
+                self.send_json({"error": "not found"}, status=404)
+            else:
+                self.send_json(lib_audio_info(item))
+            return
+        if path == "/library/audio/file":
+            qs = parse_qs(urlparse(self.path).query)
+            item = next((it for it in lib_load() if it.get("id") == (qs.get("item", [""])[0])), None)
+            try:
+                want = int(qs.get("chunk", ["-1"])[0])
+            except Exception:
+                want = -1
+            hit = None
+            if item:
+                for idx, pth, ext in lib_audio_files(item):
+                    if idx == want:
+                        hit = (pth, ext)
+                        break
+            if not hit:
+                self.send_json({"error": "not found"}, status=404)
+                return
+            try:
+                self.send_audio_file(hit[0], hit[1], qs.get("dl", [""])[0] == "1", want)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
+        if path == "/library/render/status":
+            qs = parse_qs(urlparse(self.path).query)
+            iid = qs.get("item", [""])[0]
+            with RENDER_LOCK:
+                job = dict(RENDER_JOBS.get(iid, {}))
+            if not job:
+                item = next((it for it in lib_load() if it.get("id") == iid), None)
+                if item:
+                    info = lib_audio_info(item)
+                    job = {"state": "done" if info["total_chunks"] and info["have"] >= info["total_chunks"] else "none",
+                           "done": info["have"], "total": info["total_chunks"], "error": ""}
+                else:
+                    job = {"state": "none", "done": 0, "total": 0, "error": ""}
+            self.send_json(job)
             return
         self.send_html(result_page("404", False, ["Không tìm thấy trang."]), status=404)
 
@@ -1260,6 +1595,18 @@ class Handler(BaseHTTPRequestHandler):
             lib_save([it for it in lib_load() if it.get("id") != form.get("id", "")])
             oplog("LIBRARY delete: %s" % form.get("id", ""))
             self.redirect("/library")
+            return
+
+        if path == "/library/render":
+            form = self.read_form()
+            iid = form.get("item", "")
+            item = next((it for it in lib_load() if it.get("id") == iid), None)
+            if not item:
+                self.send_json({"ok": False, "error": "not found"}, status=404)
+                return
+            start_render(iid)
+            oplog("LIBRARY render start: %s" % item.get("title"))
+            self.send_json({"ok": True})
             return
         self.send_html(result_page("404", False, ["Không tìm thấy trang."]), status=404)
 

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Chi cho phep HTTP thuong toi dung IP Tailscale cua VPS chua Panel.
+     Moi dia chi khac bat buoc HTTPS. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">100.93.33.84</domain>
+    </domain-config>
+</network-security-config>

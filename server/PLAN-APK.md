@@ -1,6 +1,6 @@
 # PLAN — APK "Nghé Panel": giao diện Panel trên di động, tab Thư viện + Audio
 
-Viết 2026-11-29. Trạng thái: CHỜ DUYỆT.
+Viết 2026-11-29. Trạng thái: ĐÃ LÀM XONG 2026-11-29 (Panel responsive + API audio live; APK NghePanel.apk 1.0 đã build — build tay bằng aapt2/kotlinc/d8 qua app/build-manual.sh vì Gradle daemon bị sandbox chặn).
 
 ## 1. Mục tiêu
 
