@@ -17,6 +17,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.request
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -59,6 +61,9 @@ ICON_CATALOG = [
     {"macro": "MATERIAL_SYMBOLS_PHOTO_CAMERA", "label": "Camera", "glyph": "📷"},
     {"macro": "MATERIAL_SYMBOLS_EXPLORE", "label": "La bàn", "glyph": "🧭"},
     {"macro": "MATERIAL_SYMBOLS_MEMORY", "label": "Chip", "glyph": "🧠"},
+    {"macro": "MATERIAL_SYMBOLS_DEVICE_THERMOSTAT", "label": "Nhiệt độ", "glyph": "🌡"},
+    {"macro": "MATERIAL_SYMBOLS_CALENDAR_MONTH", "label": "Lịch tháng", "glyph": "📅"},
+    {"macro": "MATERIAL_SYMBOLS_SCHEDULE", "label": "Lịch trình", "glyph": "🕒"},
 ]
 ALLOWED_ICON_MACROS = {item["macro"] for item in ICON_CATALOG}
 
@@ -79,6 +84,43 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "audio": {
         "mic_gain_db": 36,
+    },
+    "server": {
+        "mode": "vps",
+        "vps_ota_url": "http://13.238.115.254:18003/xiaozhi/ota/",
+        "vps_ws_url": "ws://13.238.115.254:18000/xiaozhi/v1/",
+        "xiaozhi_ota_url": "https://api.tenclass.net/xiaozhi/ota/",
+        "send_wake_word_data_vps": False,
+        "send_wake_word_data_xiaozhi": True,
+    },
+    "wake_word": {
+        "mode": "custom",
+        "commands": "hi;hey;neh;geh",
+        "display": "Hi;Hey;Nghé;Nghé",
+        "threshold": 20,
+    },
+    "weather": {
+        "enabled": True,
+        "notify": True,
+        "show_chip_temp": True,
+        "city": "TP.HCM",
+        "latitude": "10.8231",
+        "longitude": "106.6297",
+        "refresh_min": 15,
+    },
+    "calendar": {
+        "enabled": True,
+        "event_1": "08:30 Kiểm tra công việc",
+        "event_2": "14:00 Họp nhóm & cập nhật",
+        "event_3": "20:00 Thư giãn & đọc sách",
+    },
+    "progress": {
+        "enabled": True,
+        "idle_mode": "day",
+        "label_idle": "Tiến trình ngày",
+        "label_listening": "Đang lắng nghe...",
+        "label_speaking": "Đang trả lời...",
+        "label_connecting": "Đang kết nối...",
     },
     "icons": {
         "boot_avatar": "MATERIAL_SYMBOLS_ROBOT_2",
@@ -238,7 +280,20 @@ def merge_config(raw: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return cfg
 
-    for section in ("behavior", "touch", "audio", "icons", "labels", "state_colors", "surfaces"):
+    for section in (
+        "behavior",
+        "touch",
+        "audio",
+        "server",
+        "wake_word",
+        "weather",
+        "calendar",
+        "progress",
+        "icons",
+        "labels",
+        "state_colors",
+        "surfaces",
+    ):
         src = raw.get(section)
         if isinstance(src, dict):
             for k, default_v in cfg[section].items():
@@ -262,6 +317,44 @@ def merge_config(raw: dict[str, Any]) -> dict[str, Any]:
     cfg["behavior"]["card_radius"] = clamp_int(cfg["behavior"]["card_radius"], 0, 16, 0)
     if cfg["audio"]["mic_gain_db"] not in (24, 30, 36, 42):
         cfg["audio"]["mic_gain_db"] = 36
+
+    cfg["weather"]["refresh_min"] = clamp_int(cfg["weather"]["refresh_min"], 5, 180, 15)
+    cfg["weather"]["city"] = str(cfg["weather"]["city"]).strip()[:24] or "TP.HCM"
+    for coord_key, fallback_coord, lo, hi in (
+        ("latitude", "10.8231", -90.0, 90.0),
+        ("longitude", "106.6297", -180.0, 180.0),
+    ):
+        try:
+            fval = float(str(cfg["weather"][coord_key]).strip())
+            if lo <= fval <= hi:
+                cfg["weather"][coord_key] = f"{fval:.4f}"
+            else:
+                cfg["weather"][coord_key] = fallback_coord
+        except (TypeError, ValueError):
+            cfg["weather"][coord_key] = fallback_coord
+
+    if cfg["progress"]["idle_mode"] not in ("day", "battery", "humidity"):
+        cfg["progress"]["idle_mode"] = "day"
+
+    if cfg["server"]["mode"] not in ("vps", "xiaozhi"):
+        cfg["server"]["mode"] = "vps"
+    cfg["server"]["vps_ota_url"] = (
+        str(cfg["server"]["vps_ota_url"]).strip() or DEFAULT_CONFIG["server"]["vps_ota_url"]
+    )
+    cfg["server"]["vps_ws_url"] = str(cfg["server"]["vps_ws_url"]).strip()
+    cfg["server"]["xiaozhi_ota_url"] = (
+        str(cfg["server"]["xiaozhi_ota_url"]).strip() or DEFAULT_CONFIG["server"]["xiaozhi_ota_url"]
+    )
+
+    if cfg["wake_word"]["mode"] not in ("custom", "wakenet"):
+        cfg["wake_word"]["mode"] = "custom"
+    cfg["wake_word"]["commands"] = (
+        str(cfg["wake_word"]["commands"]).strip() or DEFAULT_CONFIG["wake_word"]["commands"]
+    )[:120]
+    cfg["wake_word"]["display"] = (
+        str(cfg["wake_word"]["display"]).strip() or DEFAULT_CONFIG["wake_word"]["display"]
+    )[:120]
+    cfg["wake_word"]["threshold"] = clamp_int(cfg["wake_word"]["threshold"], 5, 60, 15)
 
     for k, default_icon in DEFAULT_CONFIG["icons"].items():
         if cfg["icons"][k] not in ALLOWED_ICON_MACROS:
@@ -308,11 +401,16 @@ def generate_header(cfg: dict[str, Any]) -> str:
     b = cfg["behavior"]
     t = cfg["touch"]
     au = cfg["audio"]
+    w = cfg["weather"]
+    cal = cfg["calendar"]
+    prg = cfg["progress"]
     ic = cfg["icons"]
     lb = cfg["labels"]
     sc = cfg["state_colors"]
     sf = cfg["surfaces"]
     presets = cfg["presets"]
+
+    idle_mode_enum = {"day": 0, "battery": 1, "humidity": 2}.get(prg["idle_mode"], 0)
 
     preset_lines = []
     for i, p in enumerate(presets):
@@ -361,6 +459,29 @@ def generate_header(cfg: dict[str, Any]) -> str:
 
 // Audio tuning (ES8311 hardware mic PGA gain: 24, 30, 36, or 42 dB)
 #define FREENOVE_AUDIO_MIC_GAIN_DB        {au["mic_gain_db"]}
+
+// Weather & Temperature (Open-Meteo live sync + ESP32-S3 chip sensor)
+#define FREENOVE_WEATHER_ENABLED          {"true" if w["enabled"] else "false"}
+#define FREENOVE_WEATHER_NOTIFY           {"true" if w["notify"] else "false"}
+#define FREENOVE_WEATHER_SHOW_CHIP_TEMP   {"true" if w["show_chip_temp"] else "false"}
+#define FREENOVE_WEATHER_CITY             {c_escape(w["city"], 24)}
+#define FREENOVE_WEATHER_LAT              {c_escape(w["latitude"], 16)}
+#define FREENOVE_WEATHER_LON              {c_escape(w["longitude"], 16)}
+#define FREENOVE_WEATHER_REFRESH_MIN      {w["refresh_min"]}
+
+// Calendar & Daily Schedule notes
+#define FREENOVE_CALENDAR_ENABLED         {"true" if cal["enabled"] else "false"}
+#define FREENOVE_CALENDAR_EVENT_1         {c_escape(cal["event_1"], 48)}
+#define FREENOVE_CALENDAR_EVENT_2         {c_escape(cal["event_2"], 48)}
+#define FREENOVE_CALENDAR_EVENT_3         {c_escape(cal["event_3"], 48)}
+
+// Activity & Day Progress Bar (0 = day %, 1 = battery %, 2 = humidity %)
+#define FREENOVE_PROGRESS_ENABLED         {"true" if prg["enabled"] else "false"}
+#define FREENOVE_PROGRESS_IDLE_MODE       {idle_mode_enum}
+#define FREENOVE_PROGRESS_LABEL_IDLE      {c_escape(prg["label_idle"], 32)}
+#define FREENOVE_PROGRESS_LABEL_LISTENING {c_escape(prg["label_listening"], 32)}
+#define FREENOVE_PROGRESS_LABEL_SPEAKING  {c_escape(prg["label_speaking"], 32)}
+#define FREENOVE_PROGRESS_LABEL_CONNECT   {c_escape(prg["label_connecting"], 32)}
 
 // Icons (Material Symbols from xiaozhi-fonts)
 #define FREENOVE_ICON_BOOT_AVATAR         {ic["boot_avatar"]}
@@ -425,11 +546,186 @@ def generate_header(cfg: dict[str, Any]) -> str:
 """
 
 
+def sync_sdkconfig(cfg: dict[str, Any]) -> bool:
+    """Apply Server (VPS vs xiaozhi.me) and Wake Word settings to sdkconfig if changed."""
+    sdk_path = REPO_ROOT / "sdkconfig"
+    if not sdk_path.is_file():
+        return False
+
+    srv = cfg["server"]
+    ww = cfg["wake_word"]
+    is_vps = srv["mode"] == "vps"
+    ota_url = srv["vps_ota_url"] if is_vps else srv["xiaozhi_ota_url"]
+    ws_fallback = srv["vps_ws_url"] if is_vps else ""
+    send_ww = srv["send_wake_word_data_vps"] if is_vps else srv["send_wake_word_data_xiaozhi"]
+
+    updates: dict[str, str] = {
+        "CONFIG_OTA_URL": f'"{ota_url}"',
+        "CONFIG_FALLBACK_WEBSOCKET_URL": f'"{ws_fallback}"',
+        "CONFIG_SEND_WAKE_WORD_DATA": "y" if send_ww else "n",
+    }
+
+    if ww["mode"] == "custom":
+        updates.update(
+            {
+                "CONFIG_USE_CUSTOM_WAKE_WORD": "y",
+                "CONFIG_USE_AFE_WAKE_WORD": "n",
+                "CONFIG_WAKE_WORD_DISABLED": "n",
+                "CONFIG_SR_WN_WN9_HIESP": "n",
+                "CONFIG_SR_MN_CN_NONE": "y",
+                "CONFIG_SR_MN_EN_NONE": "n",
+                "CONFIG_SR_MN_EN_MULTINET7_QUANT": "y",
+                "CONFIG_SR_MN_EN_MULTINET6_QUANT": "n",
+                "CONFIG_SR_MN_EN_MULTINET5_SINGLE_RECOGNITION_QUANT8": "n",
+                "CONFIG_CUSTOM_WAKE_WORD": f'"{ww["commands"]}"',
+                "CONFIG_CUSTOM_WAKE_WORD_DISPLAY": f'"{ww["display"]}"',
+                "CONFIG_CUSTOM_WAKE_WORD_THRESHOLD": str(ww["threshold"]),
+            }
+        )
+    else:
+        updates.update(
+            {
+                "CONFIG_USE_AFE_WAKE_WORD": "y",
+                "CONFIG_USE_CUSTOM_WAKE_WORD": "n",
+                "CONFIG_WAKE_WORD_DISABLED": "n",
+                "CONFIG_SR_WN_WN9_HIESP": "y",
+                "CONFIG_SR_MN_CN_NONE": "y",
+                "CONFIG_SR_MN_EN_NONE": "y",
+                "CONFIG_SR_MN_EN_MULTINET7_QUANT": "n",
+            }
+        )
+
+    orig_text = sdk_path.read_text(encoding="utf-8", errors="replace")
+    lines = orig_text.splitlines()
+    seen: set[str] = set()
+    new_lines: list[str] = []
+
+    def format_line(k: str, v: str) -> str:
+        if v == "n":
+            return f"# {k} is not set"
+        return f"{k}={v}"
+
+    for ln in lines:
+        matched_key = None
+        for k in updates:
+            if ln.startswith(f"{k}=") or ln == f"# {k} is not set":
+                matched_key = k
+                break
+        if matched_key is not None:
+            if matched_key not in seen:
+                new_lines.append(format_line(matched_key, updates[matched_key]))
+                seen.add(matched_key)
+        else:
+            new_lines.append(ln)
+
+    for k, v in updates.items():
+        if k not in seen:
+            new_lines.append(format_line(k, v))
+
+    new_text = "\n".join(new_lines) + "\n"
+    if new_text != orig_text:
+        sdk_path.write_text(new_text, encoding="utf-8")
+        # Prevent CMake 4.0 + Ninja cmake_install.cmake mtime loop after sdkconfig change.
+        bd = resolve_build_dir()
+        for stale in ("build.ninja", ".ninja_log", "CMakeCache.txt"):
+            p = bd / stale
+            if p.is_file():
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+        return True
+    return False
+
+
 def save_config(cfg: dict[str, Any]) -> None:
     CONFIG_JSON_PATH.write_text(
         json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     CONFIG_HEADER_PATH.write_text(generate_header(cfg), encoding="utf-8")
+    sync_sdkconfig(cfg)
+
+
+def wmo_to_vi(code: int) -> tuple[str, str]:
+    if code == 0:
+        return "Trời quang", "☀"
+    if code in (1, 2):
+        return "Ít mây", "⛅"
+    if code == 3:
+        return "Nhiều mây", "☁"
+    if code in (45, 48):
+        return "Sương mù", "🌫"
+    if code in (51, 53, 55, 56, 57):
+        return "Mưa phùn", "🌦"
+    if code in (61, 80):
+        return "Mưa nhẹ", "🌧"
+    if code in (63, 81):
+        return "Mưa vừa", "🌧"
+    if code in (65, 66, 67, 82):
+        return "Mưa to", "⛈"
+    if code in (71, 73, 75, 77, 85, 86):
+        return "Có tuyết", "❄"
+    if code in (95, 96, 99):
+        return "Dông sét", "⛈"
+    return "Ổn định", "🌤"
+
+
+def fetch_live_weather(lat: str, lon: str) -> dict[str, Any]:
+    try:
+        lat_f = float(lat)
+        lon_f = float(lon)
+    except ValueError:
+        return {"ok": False, "error": "Tọa độ không hợp lệ"}
+    if not (-90.0 <= lat_f <= 90.0 and -180.0 <= lon_f <= 180.0):
+        return {"ok": False, "error": "Tọa độ ngoài phạm vi"}
+    url = (
+        f"http://api.open-meteo.com/v1/forecast?latitude={lat_f:.4f}&longitude={lon_f:.4f}"
+        "&current=temperature_2m,relative_humidity_2m,weather_code&timezone=auto"
+    )
+    req = urllib.request.Request(url, headers={"User-Agent": "FreenoveUIStudio/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        cur = data.get("current") or {}
+        temp = cur.get("temperature_2m")
+        hum = cur.get("relative_humidity_2m")
+        code = int(cur.get("weather_code", 0))
+        desc, icon = wmo_to_vi(code)
+        return {
+            "ok": True,
+            "temperature": round(float(temp), 1) if temp is not None else None,
+            "humidity": int(round(float(hum))) if hum is not None else None,
+            "weather_code": code,
+            "description": desc,
+            "icon": icon,
+            "time": cur.get("time", ""),
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def resolve_build_dir() -> Path:
+    default_build = REPO_ROOT / "build"
+    probe = default_build / "esp-idf" / "esp_http_server" / "libesp_http_server.a"
+    if probe.exists():
+        # Detect Admin-owned build folder that non-elevated users cannot unlink/replace.
+        try:
+            with probe.open("r+b"):
+                pass
+            test_tmp = default_build / ".ui_studio_write_test"
+            test_tmp.write_text("ok", encoding="utf-8")
+            test_tmp.unlink()
+            # Also check if we can rename probe in-place (tests Delete permission).
+            probe_tmp = probe.with_suffix(".a.permtest")
+            probe.rename(probe_tmp)
+            probe_tmp.rename(probe)
+            return default_build
+        except OSError:
+            local_app = Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
+            fallback = local_app / "freenove-ui-studio" / "build_s3"
+            fallback.mkdir(parents=True, exist_ok=True)
+            return fallback
+    return default_build
 
 
 def list_com_ports() -> list[dict[str, Any]]:
@@ -482,6 +778,8 @@ class JobRunner:
         self._proc: subprocess.Popen[str] | None = None
         self._status = "idle"
         self._action = ""
+        self._progress = 0
+        self._stage = "Sẵn sàng"
         self._listeners: list[queue.Queue[dict[str, Any]]] = []
         self._history: list[str] = []
 
@@ -494,6 +792,8 @@ class JobRunner:
                     "type": "init",
                     "status": self._status,
                     "action": self._action,
+                    "progress": self._progress,
+                    "stage": self._stage,
                     "lines": list(self._history[-200:]),
                 }
             )
@@ -564,16 +864,19 @@ class JobRunner:
             f"Set-Location '{REPO_ROOT}'; "
         )
 
+        build_dir = resolve_build_dir()
+        b_arg = f"-B '{build_dir}'"
+
         if action == "build_fast":
-            ps_body = "idf.py build"
+            ps_body = f"idf.py {b_arg} build"
         elif action == "build_full":
             ps_body = f"python scripts/build.py freenove-esp32s3-display-2.8-lcd --language {language}"
         elif action == "flash":
-            ps_body = f"idf.py -p {port} flash"
+            ps_body = f"idf.py {b_arg} -p {port} flash"
         elif action == "build_and_flash":
-            ps_body = f"idf.py build; if ($LASTEXITCODE -eq 0) {{ idf.py -p {port} flash }}"
+            ps_body = f"idf.py {b_arg} build; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}; idf.py {b_arg} -p {port} flash"
         elif action == "clean":
-            ps_body = "idf.py fullclean"
+            ps_body = f"idf.py {b_arg} fullclean"
         elif action == "monitor":
             ps_prefix = "$OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
             ps_body = (
@@ -591,10 +894,13 @@ class JobRunner:
             return False, f"Hành động không hỗ trợ: {action}"
 
         full_cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_prefix + ps_body]
+        self._progress = 2 if action != "monitor" else 100
+        self._stage = f"Khởi chạy: {action}..."
         self._emit({"type": "status", "status": "running", "action": action})
-        self._emit({"type": "log", "line": f"[UI Studio] Bắt đầu: {action} ({port or 'no-port'}, {language})\n"})
+        self._emit({"type": "progress", "percent": self._progress, "stage": self._stage})
+        self._emit({"type": "log", "line": f"[UI Studio] Bắt đầu: {action} ({port or 'no-port'}, {language}, build={build_dir})\n"})
 
-        thread = threading.Thread(target=self._run_worker, args=(full_cmd,), daemon=True)
+        thread = threading.Thread(target=self._run_worker, args=(full_cmd, action), daemon=True)
         thread.start()
         return True, "started"
 
@@ -602,9 +908,55 @@ class JobRunner:
         with self._lock:
             self._status = status
             self._proc = None
+            if status == "success":
+                self._progress = 100
+                self._stage = "Hoàn tất 100% ✓"
+            elif status == "error":
+                self._stage = "Có lỗi trong quá trình chạy"
         self._emit({"type": "status", "status": status, "action": self._action})
+        self._emit({"type": "progress", "percent": self._progress, "stage": self._stage})
 
-    def _run_worker(self, cmd: list[str]) -> None:
+    def _parse_progress(self, action: str, line: str) -> None:
+        if action == "monitor":
+            return
+        pct: int | None = None
+        stage: str | None = None
+
+        if "Configuring done" in line:
+            pct, stage = 15, "CMake cấu hình xong, đang sinh file build..."
+        elif "Generating done" in line:
+            pct, stage = 20, "Bắt đầu biên dịch nguồn C/C++..."
+        else:
+            m_ninja = re.search(r"\[(\d+)/(\d+)\]", line)
+            if m_ninja:
+                cur, tot = int(m_ninja.group(1)), max(1, int(m_ninja.group(2)))
+                if tot > 5:
+                    hi = 78 if action == "build_and_flash" else 95
+                    pct = 20 + int((cur / tot) * (hi - 20))
+                    stage = f"Đang biên dịch [{cur}/{tot}]..."
+            elif "Linking CXX executable" in line or "xiaozhi.bin" in line:
+                pct = 82 if action == "build_and_flash" else 96
+                stage = "Đang liên kết & đóng gói xiaozhi.bin..."
+            else:
+                m_flash = re.search(r"(\d+(?:\.\d+)?)%", line)
+                if "Writing at 0x" in line and m_flash:
+                    f_pct = float(m_flash.group(1))
+                    if action == "build_and_flash":
+                        pct = 84 + int((f_pct / 100.0) * 15)
+                    else:
+                        pct = int(f_pct)
+                    stage = f"Đang nạp flash ESP32-S3 ({f_pct:.0f}%)..."
+                elif "Hard resetting" in line:
+                    pct, stage = 99, "Đang khởi động lại ESP32-S3..."
+
+        if pct is not None and stage is not None:
+            pct = max(0, min(99, pct))
+            if pct != self._progress or stage != self._stage:
+                self._progress = pct
+                self._stage = stage
+                self._emit({"type": "progress", "percent": pct, "stage": stage})
+
+    def _run_worker(self, cmd: list[str], action: str) -> None:
         try:
             env = os.environ.copy()
             for k in list(env.keys()):
@@ -625,6 +977,7 @@ class JobRunner:
                 self._proc = proc
             assert proc.stdout is not None
             for line in proc.stdout:
+                self._parse_progress(action, line)
                 self._emit({"type": "log", "line": line})
             rc = proc.wait()
             if rc == 0:
@@ -688,6 +1041,14 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if self.path == "/api/ports":
             self._send_json({"ports": list_com_ports()})
+            return
+
+        if self.path.startswith("/api/weather"):
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            cfg = load_config()
+            lat = (qs.get("lat") or [cfg["weather"]["latitude"]])[0]
+            lon = (qs.get("lon") or [cfg["weather"]["longitude"]])[0]
+            self._send_json(fetch_live_weather(lat, lon))
             return
 
         if self.path == "/api/stream":

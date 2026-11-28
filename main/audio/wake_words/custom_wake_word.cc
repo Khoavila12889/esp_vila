@@ -122,7 +122,14 @@ bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) 
     input_buffer_.reserve(multinet_->get_samp_chunksize(multinet_model_data_));
     esp_mn_commands_clear();
     for (int i = 0; i < commands_.size(); i++) {
-        esp_mn_commands_add(i + 1, commands_[i].command.c_str());
+        esp_err_t err = esp_mn_commands_add(i + 1, commands_[i].command.c_str());
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Skipped invalid wake command #%d: '%s'", i + 1,
+                     commands_[i].command.c_str());
+        } else {
+            ESP_LOGI(TAG, "Added wake command #%d: '%s' -> '%s'", i + 1,
+                     commands_[i].command.c_str(), commands_[i].text.c_str());
+        }
     }
     esp_mn_commands_update();
     
@@ -161,6 +168,9 @@ void CustomWakeWord::Stop() {
 
     std::lock_guard<std::mutex> lock(input_buffer_mutex_);
     input_buffer_.clear();
+    if (multinet_ != nullptr && multinet_model_data_ != nullptr) {
+        multinet_->clean(multinet_model_data_);
+    }
 }
 
 void CustomWakeWord::Feed(const std::vector<int16_t>& data) {
@@ -204,7 +214,11 @@ void CustomWakeWord::FeedSamples(const int16_t* data, size_t samples, bool mono)
             for (int i = 0; i < mn_result->num && running_; i++) {
                 ESP_LOGI(TAG, "Custom wake word detected: command_id=%d, string=%s, prob=%f", 
                         mn_result->command_id[i], mn_result->string, mn_result->prob[i]);
-                auto& command = commands_[mn_result->command_id[i] - 1];
+                int cmd_idx = mn_result->command_id[i] - 1;
+                if (cmd_idx < 0 || cmd_idx >= static_cast<int>(commands_.size())) {
+                    continue;
+                }
+                auto& command = commands_[cmd_idx];
                 if (command.action == "wake") {
                     last_detected_wake_word_ = command.text;
                     running_ = false;

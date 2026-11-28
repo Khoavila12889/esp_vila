@@ -111,6 +111,25 @@ private:
     }
 
     void InitializeTouch() {
+        // Hardware-reset FT6336G capacitive touch controller on FNK0104 / ES3C28P
+        // (TP_INT = GPIO17, TP_RST = GPIO18 active-low) so it ACKs I2C at boot.
+        constexpr gpio_num_t kTouchIntPin = GPIO_NUM_17;
+        constexpr gpio_num_t kTouchRstPin = GPIO_NUM_18;
+        gpio_config_t int_cfg = {};
+        int_cfg.pin_bit_mask = (1ULL << kTouchIntPin);
+        int_cfg.mode = GPIO_MODE_INPUT;
+        int_cfg.pull_up_en = GPIO_PULLUP_ENABLE;
+        gpio_config(&int_cfg);
+
+        gpio_config_t rst_cfg = {};
+        rst_cfg.pin_bit_mask = (1ULL << kTouchRstPin);
+        rst_cfg.mode = GPIO_MODE_OUTPUT;
+        gpio_config(&rst_cfg);
+        gpio_set_level(kTouchRstPin, 0);
+        vTaskDelay(pdMS_TO_TICKS(15));
+        gpio_set_level(kTouchRstPin, 1);
+        vTaskDelay(pdMS_TO_TICKS(200));
+
         // Scan I2C0 for known capacitive touch controllers (FT6336/FT5x06 at 0x38, CST816 at 0x15)
         uint8_t touch_addr = 0x38;
         bool found = false;
@@ -185,8 +204,12 @@ private:
             auto &app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
                 EnterWifiConfigMode();
+                return;
             }
             app.ToggleChatState();
+        });
+        boot_button_.OnLongPress([this]() {
+            EnterWifiConfigMode();
         });
     }
 

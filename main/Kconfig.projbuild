@@ -2,9 +2,15 @@ menu "Xiaozhi Assistant"
 
 config OTA_URL
     string "Default OTA URL"
-    default "https://api.tenclass.net/xiaozhi/ota/"
+    default "http://13.238.115.254:18003/xiaozhi/ota/"
     help
         The application will access this URL to check for new firmwares and server address.
+
+config FALLBACK_WEBSOCKET_URL
+    string "Fallback WebSocket URL (optional, for self-hosted server)"
+    default "ws://13.238.115.254:18000/xiaozhi/v1/"
+    help
+        Optional fallback WebSocket URL used when NVS does not have a WebSocket URL yet (leave empty for official xiaozhi.me MQTT/OTA).
 
 choice
     prompt "Flash Assets"
@@ -35,7 +41,7 @@ config CUSTOM_ASSETS_FILE
 
 choice
     prompt "Default Language"
-    default LANGUAGE_EN_US
+    default LANGUAGE_VI_VN
     help
         Select device display language
 
@@ -1044,7 +1050,7 @@ config CUSTOM_WAKE_WORD_THRESHOLD
 
 config SEND_WAKE_WORD_DATA
     bool "Send Wake Word Data"
-    default y
+    default n
     depends on USE_AFE_WAKE_WORD || USE_CUSTOM_WAKE_WORD
     help
         Send wake word data to the server as the first message of the conversation and wait for response

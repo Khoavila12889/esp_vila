@@ -88,6 +88,25 @@ Ota::~Ota() {
 }
 
 std::string Ota::GetCheckVersionUrl() {
+    // When firmware is rebuilt with a different CONFIG_OTA_URL (e.g. switching between
+    // self-hosted VPS and official xiaozhi.me), purge stale NVS server/protocol entries
+    // once so the new server takes effect immediately without leftover conflicts.
+    {
+        Settings cfg_check("wifi", false);
+        std::string last_cfg_ota = cfg_check.GetString("last_cfg_ota");
+        if (last_cfg_ota != CONFIG_OTA_URL) {
+            ESP_LOGW(TAG, "Firmware CONFIG_OTA_URL changed (%s -> %s); resetting cached server NVS",
+                     last_cfg_ota.empty() ? "<unset>" : last_cfg_ota.c_str(), CONFIG_OTA_URL);
+            Settings rw_wifi("wifi", true);
+            rw_wifi.EraseKey("ota_url");
+            rw_wifi.SetString("last_cfg_ota", CONFIG_OTA_URL);
+            Settings rw_mqtt("mqtt", true);
+            rw_mqtt.EraseAll();
+            Settings rw_ws("websocket", true);
+            rw_ws.EraseAll();
+        }
+    }
+
     Settings settings("wifi", false);
     std::string url = settings.GetString("ota_url");
     if (!IsValidUrl(url)) {
@@ -228,7 +247,9 @@ NetworkResult<> Ota::CheckVersion() {
         }
         has_mqtt_config_ = true;
     } else {
-        ESP_LOGI(TAG, "No mqtt section found !");
+        ESP_LOGI(TAG, "No mqtt section found; clearing any stale MQTT NVS config");
+        Settings mqtt_settings("mqtt", true);
+        mqtt_settings.EraseAll();
     }
 
     has_websocket_config_ = false;
@@ -246,6 +267,13 @@ NetworkResult<> Ota::CheckVersion() {
                     settings.SetInt(item->string, item->valueint);
                 }
             }
+        }
+        // Clear stale keys left over from another server (e.g. version=2/3) when omitted.
+        if (cJSON_GetObjectItem(websocket, "version") == NULL && settings.GetInt("version", 0) != 0) {
+            settings.EraseKey("version");
+        }
+        if (cJSON_GetObjectItem(websocket, "token") == NULL && !settings.GetString("token").empty()) {
+            settings.EraseKey("token");
         }
         has_websocket_config_ = true;
     } else {

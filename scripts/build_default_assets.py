@@ -1066,19 +1066,25 @@ def main():
     if custom_wake_word_config and multinet_model_paths:
         # Determine language from multinet models
         language = get_language_from_multinet_models(multinet_model_names)
-        
+
+        # Support semicolon-separated multiple wake words (e.g. "HI;HEY;NGHE;NEH")
+        raw_words = [w.strip() for w in custom_wake_word_config['wake_word'].split(';') if w.strip()]
+        raw_displays = [d.strip() for d in custom_wake_word_config['display'].split(';') if d.strip()]
+        commands = []
+        for idx, word in enumerate(raw_words):
+            disp = raw_displays[idx] if idx < len(raw_displays) else (raw_displays[-1] if raw_displays else word)
+            commands.append({
+                "command": word,
+                "text": disp,
+                "action": "wake"
+            })
+
         # Build multinet_model info structure
         multinet_model_info = {
             "language": language,
             "duration": 3000,  # Default duration in ms
             "threshold": custom_wake_word_config['threshold'],
-            "commands": [
-                {
-                    "command": custom_wake_word_config['wake_word'],
-                    "text": custom_wake_word_config['display'],
-                    "action": "wake"
-                }
-            ]
+            "commands": commands
         }
         print(f"  custom wake word: {custom_wake_word_config['wake_word']} ({custom_wake_word_config['display']})")
         print(f"  wake word language: {language}")

@@ -403,6 +403,11 @@ void Application::ActivationTask() {
 
     // Check for new firmware version
     CheckNewVersion();
+    if (GetDeviceState() == kDeviceStateWifiConfiguring) {
+        ESP_LOGI(TAG, "Activation aborted because device entered WiFi config mode");
+        ota_.reset();
+        return;
+    }
 
     // Initialize the protocol
     InitializeProtocol();
@@ -479,20 +484,31 @@ void Application::CheckAssetsVersion() {
 }
 
 void Application::CheckNewVersion() {
-    const int MAX_RETRY = 10;
+    const int MAX_RETRY = 2;
     int retry_count = 0;
-    int retry_delay = 10;  // Initial retry delay in seconds
+    int retry_delay = 5;  // Initial retry delay in seconds
 
     auto& board = Board::GetInstance();
     while (true) {
+        if (GetDeviceState() == kDeviceStateWifiConfiguring) {
+            ESP_LOGI(TAG, "Version check aborted: device entered WiFi config mode");
+            return;
+        }
         auto display = board.GetDisplay();
         display->SetStatus(Lang::Strings::CHECKING_NEW_VERSION);
 
         auto check = ota_->CheckVersion();
         if (!check) {
+            if (GetDeviceState() == kDeviceStateWifiConfiguring) {
+                return;
+            }
             retry_count++;
             if (retry_count >= MAX_RETRY) {
-                ESP_LOGE(TAG, "Too many retries, exit version check");
+                ESP_LOGW(TAG,
+                         "Version check failed after %d attempts; continuing into standby mode",
+                         MAX_RETRY);
+                ota_->MarkCurrentVersionValid();
+                display->ShowNotification("OTA offline • Tiếp tục vào màn hình chính", 4000);
                 return;
             }
 
@@ -519,7 +535,11 @@ void Application::CheckNewVersion() {
                      retry_count, MAX_RETRY);
             for (int i = 0; i < retry_delay; i++) {
                 vTaskDelay(pdMS_TO_TICKS(1000));
-                if (GetDeviceState() == kDeviceStateIdle) {
+                auto cur_state = GetDeviceState();
+                if (cur_state == kDeviceStateWifiConfiguring) {
+                    return;
+                }
+                if (cur_state == kDeviceStateIdle) {
                     break;
                 }
             }
@@ -579,8 +599,18 @@ void Application::InitializeProtocol() {
     } else if (ota_->HasWebsocketConfig()) {
         protocol_ = std::make_unique<WebsocketProtocol>();
     } else {
+#ifdef CONFIG_FALLBACK_WEBSOCKET_URL
+        if (CONFIG_FALLBACK_WEBSOCKET_URL[0] != '\0') {
+            ESP_LOGW(TAG, "No protocol specified in the OTA config, using WebSocket fallback");
+            protocol_ = std::make_unique<WebsocketProtocol>();
+        } else {
+            ESP_LOGW(TAG, "No protocol specified in the OTA config, using MQTT");
+            protocol_ = std::make_unique<MqttProtocol>();
+        }
+#else
         ESP_LOGW(TAG, "No protocol specified in the OTA config, using MQTT");
         protocol_ = std::make_unique<MqttProtocol>();
+#endif
     }
 
     protocol_->OnConnected([this]() { DismissAlert(); });

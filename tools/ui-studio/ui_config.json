@@ -1,12 +1,12 @@
 {
   "behavior": {
     "default_dark": true,
-    "default_color_preset": 0,
+    "default_color_preset": 5,
     "enable_standby_clock": true,
     "show_clock_seconds": true,
-    "avatar_active_size": 94,
-    "avatar_standby_size": 78,
-    "card_radius": 0
+    "avatar_active_size": 102,
+    "avatar_standby_size": 82,
+    "card_radius": 16
   },
   "touch": {
     "swap_xy": true,
@@ -14,7 +14,44 @@
     "mirror_y": false
   },
   "audio": {
-    "mic_gain_db": 42
+    "mic_gain_db": 30
+  },
+  "server": {
+    "mode": "vps",
+    "vps_ota_url": "http://13.238.115.254:18003/xiaozhi/ota/",
+    "vps_ws_url": "ws://13.238.115.254:18000/xiaozhi/v1/",
+    "xiaozhi_ota_url": "https://api.tenclass.net/xiaozhi/ota/",
+    "send_wake_word_data_vps": false,
+    "send_wake_word_data_xiaozhi": true
+  },
+  "wake_word": {
+    "mode": "custom",
+    "commands": "hi;hey;neh;geh",
+    "display": "Hi;Hey;Nghé;Nghé",
+    "threshold": 20
+  },
+  "weather": {
+    "enabled": true,
+    "notify": true,
+    "show_chip_temp": true,
+    "city": "TP.HCM",
+    "latitude": "10.8231",
+    "longitude": "106.6297",
+    "refresh_min": 15
+  },
+  "calendar": {
+    "enabled": true,
+    "event_1": "08:30 Kiểm tra công việc",
+    "event_2": "14:00 Họp nhóm & cập nhật",
+    "event_3": "20:00 Thư giãn & đọc sách"
+  },
+  "progress": {
+    "enabled": true,
+    "idle_mode": "day",
+    "label_idle": "Tiến trình ngày",
+    "label_listening": "Đang lắng nghe...",
+    "label_speaking": "Đang trả lời...",
+    "label_connecting": "Đang kết nối..."
   },
   "icons": {
     "boot_avatar": "MATERIAL_SYMBOLS_ROBOT_2",

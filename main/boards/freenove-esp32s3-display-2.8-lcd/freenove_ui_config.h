@@ -10,12 +10,12 @@
 
 // Default theme & behavior
 #define FREENOVE_UI_DEFAULT_DARK          true
-#define FREENOVE_UI_DEFAULT_COLOR_PRESET  0
+#define FREENOVE_UI_DEFAULT_COLOR_PRESET  5
 #define FREENOVE_UI_ENABLE_STANDBY_CLOCK  true
 #define FREENOVE_UI_SHOW_CLOCK_SECONDS    true
-#define FREENOVE_UI_AVATAR_ACTIVE_SIZE    94
-#define FREENOVE_UI_AVATAR_STANDBY_SIZE   78
-#define FREENOVE_UI_CARD_RADIUS           0
+#define FREENOVE_UI_AVATAR_ACTIVE_SIZE    102
+#define FREENOVE_UI_AVATAR_STANDBY_SIZE   82
+#define FREENOVE_UI_CARD_RADIUS           16
 
 // Touch coordinate transform (override here if touch axes are inverted)
 #define FREENOVE_TOUCH_SWAP_XY            true
@@ -23,7 +23,30 @@
 #define FREENOVE_TOUCH_MIRROR_Y           false
 
 // Audio tuning (ES8311 hardware mic PGA gain: 24, 30, 36, or 42 dB)
-#define FREENOVE_AUDIO_MIC_GAIN_DB        42
+#define FREENOVE_AUDIO_MIC_GAIN_DB        30
+
+// Weather & Temperature (Open-Meteo live sync + ESP32-S3 chip sensor)
+#define FREENOVE_WEATHER_ENABLED          true
+#define FREENOVE_WEATHER_NOTIFY           true
+#define FREENOVE_WEATHER_SHOW_CHIP_TEMP   true
+#define FREENOVE_WEATHER_CITY             "TP.HCM"
+#define FREENOVE_WEATHER_LAT              "10.8231"
+#define FREENOVE_WEATHER_LON              "106.6297"
+#define FREENOVE_WEATHER_REFRESH_MIN      15
+
+// Calendar & Daily Schedule notes
+#define FREENOVE_CALENDAR_ENABLED         true
+#define FREENOVE_CALENDAR_EVENT_1         "08:30 Kiểm tra công việc"
+#define FREENOVE_CALENDAR_EVENT_2         "14:00 Họp nhóm & cập nhật"
+#define FREENOVE_CALENDAR_EVENT_3         "20:00 Thư giãn & đọc sách"
+
+// Activity & Day Progress Bar (0 = day %, 1 = battery %, 2 = humidity %)
+#define FREENOVE_PROGRESS_ENABLED         true
+#define FREENOVE_PROGRESS_IDLE_MODE       0
+#define FREENOVE_PROGRESS_LABEL_IDLE      "Tiến trình ngày"
+#define FREENOVE_PROGRESS_LABEL_LISTENING "Đang lắng nghe..."
+#define FREENOVE_PROGRESS_LABEL_SPEAKING  "Đang trả lời..."
+#define FREENOVE_PROGRESS_LABEL_CONNECT   "Đang kết nối..."
 
 // Icons (Material Symbols from xiaozhi-fonts)
 #define FREENOVE_ICON_BOOT_AVATAR         MATERIAL_SYMBOLS_ROBOT_2

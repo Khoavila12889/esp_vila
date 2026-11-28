@@ -5,7 +5,8 @@
         {
             "name": "freenove-esp32s3-display-2.8-lcd",
             "sdkconfig_append": [
-                "CONFIG_OTA_URL=\"http://13.238.115.254:18003/xiaozhi/ota/\""
+                "CONFIG_OTA_URL=\"http://13.238.115.254:18003/xiaozhi/ota/\"",
+                "CONFIG_SEND_WAKE_WORD_DATA=n"
             ]
         }
     ]

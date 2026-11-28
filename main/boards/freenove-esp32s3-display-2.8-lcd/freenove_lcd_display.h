@@ -4,6 +4,9 @@
 #include "device_state.h"
 #include "display/lcd_display.h"
 
+#include <driver/temperature_sensor.h>
+
+#include <atomic>
 #include <functional>
 #include <string>
 
@@ -63,6 +66,13 @@ private:
     void UpdateStandbyClock(bool force = false);
     void UpdateStageLayout();
     void UpdateXpBar(int battery_level, DeviceState state);
+    void UpdateWeatherWidgets();
+    void UpdateChipTemperature();
+    void MaybeStartWeatherSync(DeviceState state);
+    static void WeatherSyncTask(void* arg);
+    void OpenCalendarOverlay();
+    void CloseCalendarOverlay();
+    void PopulateCalendarGrid();
     void SelectColorPreset(int preset_index, bool save_to_nvs = true);
     void OpenSettingsOverlay();
     void CloseSettingsOverlay();
@@ -71,6 +81,8 @@ private:
 
     static void OnTalkClickCb(lv_event_t* e);
     static void OnTalkLongPressCb(lv_event_t* e);
+    static void OnCalendarClickCb(lv_event_t* e);
+    static void OnCalendarCloseCb(lv_event_t* e);
     static void OnSettingsClickCb(lv_event_t* e);
     static void OnSettingsCloseCb(lv_event_t* e);
     static void OnVolumeSliderCb(lv_event_t* e);
@@ -84,6 +96,8 @@ private:
     // Top HUD bar elements
     lv_obj_t* state_dot_ = nullptr;
     lv_obj_t* battery_pct_label_ = nullptr;
+    lv_obj_t* btn_calendar_ = nullptr;
+    lv_obj_t* btn_calendar_label_ = nullptr;
     lv_obj_t* btn_settings_ = nullptr;
     lv_obj_t* btn_settings_label_ = nullptr;
     lv_obj_t* grass_stripe_ = nullptr;
@@ -94,11 +108,29 @@ private:
     lv_obj_t* clock_panel_ = nullptr;
     lv_obj_t* clock_hm_label_ = nullptr;
     lv_obj_t* clock_sec_label_ = nullptr;
+    lv_obj_t* weather_card_ = nullptr;
+    lv_obj_t* weather_main_label_ = nullptr;
+    lv_obj_t* weather_sub_label_ = nullptr;
+    lv_obj_t* calendar_card_ = nullptr;
     lv_obj_t* clock_date_label_ = nullptr;
+    lv_obj_t* calendar_event_label_ = nullptr;
     lv_obj_t* clock_meta_label_ = nullptr;
+    lv_obj_t* progress_zone_ = nullptr;
+    lv_obj_t* progress_label_ = nullptr;
+    lv_obj_t* progress_pct_label_ = nullptr;
     lv_obj_t* xp_bar_bg_ = nullptr;
     lv_obj_t* xp_bar_fill_ = nullptr;
     std::string current_chat_role_;
+
+    // Mini Monthly Calendar & Schedule modal overlay
+    lv_obj_t* calendar_overlay_ = nullptr;
+    lv_obj_t* calendar_modal_ = nullptr;
+    lv_obj_t* calendar_modal_title_ = nullptr;
+    lv_obj_t* calendar_close_btn_ = nullptr;
+    lv_obj_t* calendar_close_label_ = nullptr;
+    lv_obj_t* calendar_dow_labels_[7] = {nullptr};
+    lv_obj_t* calendar_day_labels_[42] = {nullptr};
+    lv_obj_t* calendar_event_labels_[3] = {nullptr};
 
     // Minecraft Pause/Options modal overlay
     lv_obj_t* settings_overlay_ = nullptr;
@@ -131,6 +163,21 @@ private:
     int last_nonzero_volume_ = 70;
     int last_battery_level_ = 88;
     int last_clock_sec_ = -1;
+    int progress_override_pct_ = -1;
+    uint32_t progress_anim_tick_ = 0;
+
+    // Weather & chip temperature state
+    temperature_sensor_handle_t temp_sensor_ = nullptr;
+    float chip_temp_c_ = 0.0f;
+    bool chip_temp_valid_ = false;
+    int64_t last_chip_temp_us_ = 0;
+    bool weather_valid_ = false;
+    float weather_temp_c_ = 0.0f;
+    int weather_humidity_ = 0;
+    int weather_code_ = 0;
+    std::string weather_desc_;
+    int64_t last_weather_fetch_us_ = 0;
+    std::atomic<bool> weather_fetching_{false};
     ActionCallback wifi_config_cb_;
 };
 

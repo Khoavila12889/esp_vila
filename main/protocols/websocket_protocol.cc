@@ -7,6 +7,8 @@
 #include <esp_log.h>
 #include <arpa/inet.h>
 #include <cJSON.h>
+#include <algorithm>
+#include <cctype>
 #include <cstring>
 #include "assets/lang_config.h"
 
@@ -81,8 +83,20 @@ bool WebsocketProtocol::OpenAudioChannel() {
     std::string url = settings.GetString("url");
     std::string token = settings.GetString("token");
     int version = settings.GetInt("version");
-    if (version != 0) {
-        version_ = version;
+    version_ = (version != 0) ? version : 1;
+
+    if (url.empty()) {
+#ifdef CONFIG_FALLBACK_WEBSOCKET_URL
+        if (CONFIG_FALLBACK_WEBSOCKET_URL[0] != '\0') {
+            url = CONFIG_FALLBACK_WEBSOCKET_URL;
+            ESP_LOGW(TAG, "WebSocket URL empty in NVS; using fallback %s", url.c_str());
+        }
+#endif
+        if (url.empty()) {
+            ESP_LOGW(TAG, "WebSocket URL is not configured in NVS");
+            SetError(Lang::Strings::SERVER_NOT_CONNECTED);
+            return false;
+        }
     }
 
     error_occurred_ = false;
@@ -104,6 +118,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
     websocket_->SetHeader("Protocol-Version", std::to_string(version_).c_str());
     websocket_->SetHeader("Device-Id", SystemInfo::GetMacAddress().c_str());
     websocket_->SetHeader("Client-Id", Board::GetInstance().GetUuid().c_str());
+    websocket_->SetHeader("Accept-Language", Lang::CODE);
 
     websocket_->OnData([this](const char* data, size_t len, bool binary) {
         if (binary) {
@@ -212,6 +227,7 @@ std::string WebsocketProtocol::GetHelloMessage() {
     cJSON* root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "type", "hello");
     cJSON_AddNumberToObject(root, "version", version_);
+    cJSON_AddStringToObject(root, "language", Lang::CODE);
     AddClientCapabilities(root);
     cJSON_AddStringToObject(root, "transport", "websocket");
     cJSON* audio_params = cJSON_CreateObject();

@@ -9,11 +9,17 @@
 #include "settings.h"
 #include "system_info.h"
 
+#include <cJSON.h>
 #include <esp_log.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <material_symbols.h>
+#include <sys/time.h>
 #include <wifi_manager.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 
@@ -26,11 +32,66 @@ namespace {
 constexpr int kTopBarHeight = 28;
 constexpr int kStripeHeight = 3;
 constexpr int kStageTop = kTopBarHeight + kStripeHeight;
-constexpr int kXpBarHeight = 5;
-constexpr int kStageHeight = 240 - kStageTop - kXpBarHeight - 4;
+constexpr int kProgressTop = 209;
+constexpr int kProgressZoneHeight = 29;
+constexpr int kXpBarHeight = 6;
+constexpr int kStageHeight = kProgressTop - kStageTop;
 constexpr int kAvatarActiveSize = FREENOVE_UI_AVATAR_ACTIVE_SIZE;
 constexpr int kAvatarStandbySize = FREENOVE_UI_AVATAR_STANDBY_SIZE;
 constexpr int kVoxelRadius = FREENOVE_UI_CARD_RADIUS;
+
+constexpr const char* kCalEvents[3] = {
+    FREENOVE_CALENDAR_EVENT_1,
+    FREENOVE_CALENDAR_EVENT_2,
+    FREENOVE_CALENDAR_EVENT_3,
+};
+
+constexpr const char* kDowShort[7] = {"T2", "T3", "T4", "T5", "T6", "T7", "CN"};
+
+const char* WmoCodeToVi(int code) {
+    if (code == 0) return "Trời quang";
+    if (code == 1 || code == 2) return "Ít mây";
+    if (code == 3) return "Nhiều mây";
+    if (code == 45 || code == 48) return "Sương mù";
+    if (code >= 51 && code <= 57) return "Mưa phùn";
+    if (code == 61 || code == 80) return "Mưa nhẹ";
+    if (code == 63 || code == 81) return "Mưa vừa";
+    if ((code >= 65 && code <= 67) || code == 82) return "Mưa to";
+    if ((code >= 71 && code <= 77) || code == 85 || code == 86) return "Có tuyết";
+    if (code == 95 || code == 96 || code == 99) return "Dông sét";
+    return "Ổn định";
+}
+
+uint32_t WeatherAccentHex(int code, float temp_c, bool valid) {
+    if (!valid) return 0x3CE0D8;
+    if (code >= 95) return 0xEF3B3B;
+    if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return 0x38BDF8;
+    if (temp_c >= 35.0f) return 0xFB923C;
+    if (code == 0 || code == 1) return 0xF5C438;
+    return 0x3CE0D8;
+}
+
+int DaysInMonth(int year, int month_1_12) {
+    static constexpr int kDays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (month_1_12 < 1 || month_1_12 > 12) return 30;
+    if (month_1_12 == 2) {
+        const bool leap = ((year % 4 == 0) && (year % 100 != 0)) || (year % 400 == 0);
+        return leap ? 29 : 28;
+    }
+    return kDays[month_1_12 - 1];
+}
+
+int TryParseLeadingPercent(const char* text) {
+    if (text == nullptr || text[0] < '0' || text[0] > '9') {
+        return -1;
+    }
+    char* endptr = nullptr;
+    long v = std::strtol(text, &endptr, 10);
+    if (endptr != nullptr && *endptr == '%' && v >= 0 && v <= 100) {
+        return static_cast<int>(v);
+    }
+    return -1;
+}
 
 struct ColorPresetDef {
     uint32_t dark_accent;
@@ -101,15 +162,35 @@ FreenoveLcdDisplay::FreenoveLcdDisplay(esp_lcd_panel_io_handle_t panel_io,
     } else {
         color_preset_ = FREENOVE_UI_DEFAULT_COLOR_PRESET;
     }
+
+#if FREENOVE_WEATHER_SHOW_CHIP_TEMP
+    temperature_sensor_config_t tsens_cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(10, 80);
+    if (temperature_sensor_install(&tsens_cfg, &temp_sensor_) == ESP_OK) {
+        if (temperature_sensor_enable(temp_sensor_) != ESP_OK) {
+            temperature_sensor_uninstall(temp_sensor_);
+            temp_sensor_ = nullptr;
+        }
+    }
+#endif
 }
 
 FreenoveLcdDisplay::~FreenoveLcdDisplay() {
+    if (temp_sensor_ != nullptr) {
+        temperature_sensor_disable(temp_sensor_);
+        temperature_sensor_uninstall(temp_sensor_);
+        temp_sensor_ = nullptr;
+    }
+    if (calendar_overlay_ != nullptr) {
+        lv_obj_del(calendar_overlay_);
+        calendar_overlay_ = nullptr;
+    }
     if (settings_overlay_ != nullptr) {
         lv_obj_del(settings_overlay_);
         settings_overlay_ = nullptr;
     }
-    if (xp_bar_bg_ != nullptr) {
-        lv_obj_del(xp_bar_bg_);
+    if (progress_zone_ != nullptr) {
+        lv_obj_del(progress_zone_);
+        progress_zone_ = nullptr;
         xp_bar_bg_ = nullptr;
     }
     if (grass_stripe_ != nullptr) {
@@ -305,9 +386,21 @@ void FreenoveLcdDisplay::SetupUI() {
     lv_label_set_text(battery_pct_label_, "");
     lv_obj_set_style_text_font(battery_pct_label_, &lv_font_montserrat_14, LV_PART_MAIN);
 
-    btn_settings_ = CreateVoxelButton(right_icons, 28, 24);
+    btn_calendar_ = CreateVoxelButton(right_icons, 24, 24);
+    lv_obj_set_style_border_width(btn_calendar_, 1, LV_PART_MAIN);
+    lv_obj_set_ext_click_area(btn_calendar_, 6);
+    lv_obj_add_event_cb(btn_calendar_, OnCalendarClickCb, LV_EVENT_CLICKED, this);
+    btn_calendar_label_ = lv_label_create(btn_calendar_);
+    lv_obj_set_style_text_font(btn_calendar_label_, icon_font, LV_PART_MAIN);
+    lv_label_set_text(btn_calendar_label_, MATERIAL_SYMBOLS_CALENDAR_MONTH);
+    lv_obj_center(btn_calendar_label_);
+    if (!FREENOVE_CALENDAR_ENABLED) {
+        lv_obj_add_flag(btn_calendar_, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    btn_settings_ = CreateVoxelButton(right_icons, 24, 24);
     lv_obj_set_style_border_width(btn_settings_, 1, LV_PART_MAIN);
-    lv_obj_set_ext_click_area(btn_settings_, 8);
+    lv_obj_set_ext_click_area(btn_settings_, 6);
     lv_obj_add_event_cb(btn_settings_, OnSettingsClickCb, LV_EVENT_CLICKED, this);
     btn_settings_label_ = lv_label_create(btn_settings_);
     lv_obj_set_style_text_font(btn_settings_label_, icon_font, LV_PART_MAIN);
@@ -316,8 +409,8 @@ void FreenoveLcdDisplay::SetupUI() {
 
     // Center status / notification overlay
     status_bar_ = lv_obj_create(screen);
-    lv_obj_set_size(status_bar_, 168, kTopBarHeight);
-    lv_obj_align(status_bar_, LV_ALIGN_TOP_MID, -10, 0);
+    lv_obj_set_size(status_bar_, 146, kTopBarHeight);
+    lv_obj_align(status_bar_, LV_ALIGN_TOP_MID, -22, 0);
     lv_obj_set_style_bg_opa(status_bar_, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_border_width(status_bar_, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(status_bar_, 0, LV_PART_MAIN);
@@ -326,8 +419,8 @@ void FreenoveLcdDisplay::SetupUI() {
     lv_obj_remove_flag(status_bar_, LV_OBJ_FLAG_CLICKABLE);
 
     notification_label_ = lv_label_create(status_bar_);
-    lv_obj_set_width(notification_label_, 164);
-    lv_label_set_long_mode(notification_label_, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(notification_label_, 142);
+    lv_label_set_long_mode(notification_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_text_align(notification_label_, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_set_style_text_font(notification_label_, text_font, LV_PART_MAIN);
     lv_label_set_text(notification_label_, "");
@@ -335,7 +428,7 @@ void FreenoveLcdDisplay::SetupUI() {
     lv_obj_add_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
 
     status_label_ = lv_label_create(status_bar_);
-    lv_obj_set_width(status_label_, 164);
+    lv_obj_set_width(status_label_, 142);
     lv_label_set_long_mode(status_label_, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(status_label_, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_set_style_text_font(status_label_, text_font, LV_PART_MAIN);
@@ -368,10 +461,10 @@ void FreenoveLcdDisplay::SetupUI() {
     lv_obj_add_event_cb(content_, OnTalkClickCb, LV_EVENT_CLICKED, this);
     lv_obj_add_event_cb(content_, OnTalkLongPressCb, LV_EVENT_LONG_PRESSED, this);
 
-    // Standby Clock Panel (left side when Idle, borderless & super clean)
+    // Standby Dashboard Panel (Clock + Weather/Temp + Calendar/Schedule + Meta)
     clock_panel_ = lv_obj_create(content_);
-    lv_obj_set_size(clock_panel_, 202, kStageHeight - 16);
-    lv_obj_set_pos(clock_panel_, 14, 10);
+    lv_obj_set_size(clock_panel_, 206, kStageHeight - 4);
+    lv_obj_set_pos(clock_panel_, 10, 2);
     lv_obj_set_style_bg_opa(clock_panel_, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_border_width(clock_panel_, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(clock_panel_, 0, LV_PART_MAIN);
@@ -384,30 +477,89 @@ void FreenoveLcdDisplay::SetupUI() {
     lv_obj_set_style_text_font(clock_hm_label_, &font_noto_sans_basic_30_4, LV_PART_MAIN);
     lv_obj_set_style_text_letter_space(clock_hm_label_, 2, LV_PART_MAIN);
     lv_label_set_text(clock_hm_label_, "--:--");
-    lv_obj_set_pos(clock_hm_label_, 0, 32);
+    lv_obj_set_pos(clock_hm_label_, 0, 0);
 
     clock_sec_label_ = lv_label_create(clock_panel_);
     lv_obj_set_style_text_font(clock_sec_label_, &lv_font_montserrat_14, LV_PART_MAIN);
     lv_label_set_text(clock_sec_label_, FREENOVE_UI_SHOW_CLOCK_SECONDS ? ":00" : "");
-    lv_obj_set_pos(clock_sec_label_, 116, 44);
+    lv_obj_set_pos(clock_sec_label_, 114, 12);
     if (!FREENOVE_UI_SHOW_CLOCK_SECONDS) {
         lv_obj_add_flag(clock_sec_label_, LV_OBJ_FLAG_HIDDEN);
     }
 
-    clock_date_label_ = lv_label_create(clock_panel_);
-    lv_obj_set_width(clock_date_label_, 196);
+    // Weather & Temperature Card
+    weather_card_ = lv_obj_create(clock_panel_);
+    lv_obj_set_size(weather_card_, 204, 46);
+    lv_obj_set_pos(weather_card_, 0, 38);
+    lv_obj_set_style_radius(weather_card_, kVoxelRadius, LV_PART_MAIN);
+    lv_obj_set_style_border_width(weather_card_, 3, LV_PART_MAIN);
+    lv_obj_set_style_border_side(weather_card_, LV_BORDER_SIDE_LEFT, LV_PART_MAIN);
+    lv_obj_set_style_pad_top(weather_card_, 2, LV_PART_MAIN);
+    lv_obj_set_style_pad_bottom(weather_card_, 2, LV_PART_MAIN);
+    lv_obj_set_style_pad_left(weather_card_, 6, LV_PART_MAIN);
+    lv_obj_set_style_pad_right(weather_card_, 4, LV_PART_MAIN);
+    lv_obj_set_scrollbar_mode(weather_card_, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_remove_flag(weather_card_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(weather_card_, LV_OBJ_FLAG_CLICKABLE);
+    if (!FREENOVE_WEATHER_ENABLED) {
+        lv_obj_add_flag(weather_card_, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    weather_main_label_ = lv_label_create(weather_card_);
+    lv_obj_set_width(weather_main_label_, 190);
+    lv_label_set_long_mode(weather_main_label_, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(weather_main_label_, text_font, LV_PART_MAIN);
+    lv_label_set_text(weather_main_label_, FREENOVE_WEATHER_CITY " • Chờ thời tiết...");
+    lv_obj_set_pos(weather_main_label_, 0, 0);
+
+    weather_sub_label_ = lv_label_create(weather_card_);
+    lv_obj_set_width(weather_sub_label_, 190);
+    lv_label_set_long_mode(weather_sub_label_, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(weather_sub_label_, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_label_set_text(weather_sub_label_, "RH --%  |  Chip --C");
+    lv_obj_set_pos(weather_sub_label_, 0, 24);
+
+    // Calendar & Daily Schedule Card (tap to open Mini Monthly Calendar)
+    calendar_card_ = lv_obj_create(clock_panel_);
+    lv_obj_set_size(calendar_card_, 204, 48);
+    lv_obj_set_pos(calendar_card_, 0, FREENOVE_WEATHER_ENABLED ? 88 : 42);
+    lv_obj_set_style_radius(calendar_card_, kVoxelRadius, LV_PART_MAIN);
+    lv_obj_set_style_border_width(calendar_card_, 3, LV_PART_MAIN);
+    lv_obj_set_style_border_side(calendar_card_, LV_BORDER_SIDE_LEFT, LV_PART_MAIN);
+    lv_obj_set_style_pad_top(calendar_card_, 2, LV_PART_MAIN);
+    lv_obj_set_style_pad_bottom(calendar_card_, 2, LV_PART_MAIN);
+    lv_obj_set_style_pad_left(calendar_card_, 6, LV_PART_MAIN);
+    lv_obj_set_style_pad_right(calendar_card_, 4, LV_PART_MAIN);
+    lv_obj_set_scrollbar_mode(calendar_card_, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_remove_flag(calendar_card_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(calendar_card_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(calendar_card_, OnCalendarClickCb, LV_EVENT_CLICKED, this);
+    if (!FREENOVE_CALENDAR_ENABLED) {
+        lv_obj_add_flag(calendar_card_, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    clock_date_label_ = lv_label_create(calendar_card_);
+    lv_obj_set_width(clock_date_label_, 190);
     lv_label_set_long_mode(clock_date_label_, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(clock_date_label_, text_font, LV_PART_MAIN);
-    lv_label_set_text(clock_date_label_, "Đang đồng bộ giờ...");
-    lv_obj_set_pos(clock_date_label_, 0, 82);
+    lv_label_set_text(clock_date_label_, "Đang đồng bộ lịch...");
+    lv_obj_set_pos(clock_date_label_, 0, 0);
 
-    // Single minimalist info line (Wi-Fi + volume/temp)
+    calendar_event_label_ = lv_label_create(calendar_card_);
+    lv_obj_set_width(calendar_event_label_, 190);
+    lv_label_set_long_mode(calendar_event_label_, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(calendar_event_label_, text_font, LV_PART_MAIN);
+    lv_label_set_text(calendar_event_label_,
+                      kCalEvents[0][0] != '\0' ? kCalEvents[0] : "Chạm xem lịch tháng");
+    lv_obj_set_pos(calendar_event_label_, 0, 22);
+
+    // Compact Wi-Fi + volume footer line
     clock_meta_label_ = lv_label_create(clock_panel_);
-    lv_obj_set_width(clock_meta_label_, 196);
+    lv_obj_set_width(clock_meta_label_, 204);
     lv_label_set_long_mode(clock_meta_label_, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(clock_meta_label_, &lv_font_montserrat_14, LV_PART_MAIN);
     lv_label_set_text(clock_meta_label_, LV_SYMBOL_WIFI "  Wi-Fi...");
-    lv_obj_set_pos(clock_meta_label_, 0, 120);
+    lv_obj_set_pos(clock_meta_label_, 0, 144);
 
     // Square Minecraft Voxel Avatar Frame (crisp 0px block corners!)
     avatar_frame_ = lv_obj_create(content_);
@@ -455,13 +607,13 @@ void FreenoveLcdDisplay::SetupUI() {
 
     // Minecraft In-Game Chat Box overlay (square 0px corners, left pixel accent stripe)
     bottom_bar_ = lv_obj_create(screen);
-    lv_obj_set_size(bottom_bar_, width_ - 16, 62);
-    lv_obj_set_pos(bottom_bar_, 8, height_ - 62 - kXpBarHeight - 6);
+    lv_obj_set_size(bottom_bar_, width_ - 16, 56);
+    lv_obj_set_pos(bottom_bar_, 8, kProgressTop - 56 - 4);
     lv_obj_set_style_radius(bottom_bar_, kVoxelRadius, LV_PART_MAIN);
     lv_obj_set_style_border_width(bottom_bar_, 4, LV_PART_MAIN);
     lv_obj_set_style_border_side(bottom_bar_, LV_BORDER_SIDE_LEFT, LV_PART_MAIN);
-    lv_obj_set_style_pad_top(bottom_bar_, 5, LV_PART_MAIN);
-    lv_obj_set_style_pad_bottom(bottom_bar_, 5, LV_PART_MAIN);
+    lv_obj_set_style_pad_top(bottom_bar_, 4, LV_PART_MAIN);
+    lv_obj_set_style_pad_bottom(bottom_bar_, 4, LV_PART_MAIN);
     lv_obj_set_style_pad_left(bottom_bar_, 10, LV_PART_MAIN);
     lv_obj_set_style_pad_right(bottom_bar_, 8, LV_PART_MAIN);
     lv_obj_set_scrollbar_mode(bottom_bar_, LV_SCROLLBAR_MODE_OFF);
@@ -477,11 +629,38 @@ void FreenoveLcdDisplay::SetupUI() {
     lv_obj_align(chat_message_label_, LV_ALIGN_TOP_LEFT, 0, 0);
 
     // -------------------------------------------------------------------------
-    // Zone 3: Minimalist Minecraft XP / Battery Bar along bottom edge (304 x 5)
+    // Zone 3: Activity / Day / OTA Progress Zone (304 x 29 at bottom edge)
     // -------------------------------------------------------------------------
-    xp_bar_bg_ = lv_obj_create(screen);
+    progress_zone_ = lv_obj_create(screen);
+    lv_obj_set_size(progress_zone_, width_ - 16, kProgressZoneHeight);
+    lv_obj_set_pos(progress_zone_, 8, kProgressTop);
+    lv_obj_set_style_bg_opa(progress_zone_, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(progress_zone_, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(progress_zone_, 0, LV_PART_MAIN);
+    lv_obj_set_scrollbar_mode(progress_zone_, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_remove_flag(progress_zone_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(progress_zone_, LV_OBJ_FLAG_CLICKABLE);
+    if (!FREENOVE_PROGRESS_ENABLED) {
+        lv_obj_add_flag(progress_zone_, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    progress_label_ = lv_label_create(progress_zone_);
+    lv_obj_set_width(progress_label_, 248);
+    lv_label_set_long_mode(progress_label_, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(progress_label_, text_font, LV_PART_MAIN);
+    lv_label_set_text(progress_label_, FREENOVE_PROGRESS_LABEL_IDLE);
+    lv_obj_set_pos(progress_label_, 0, 0);
+
+    progress_pct_label_ = lv_label_create(progress_zone_);
+    lv_obj_set_width(progress_pct_label_, 52);
+    lv_obj_set_style_text_font(progress_pct_label_, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_style_text_align(progress_pct_label_, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
+    lv_label_set_text(progress_pct_label_, "0%");
+    lv_obj_set_pos(progress_pct_label_, 252, 4);
+
+    xp_bar_bg_ = lv_obj_create(progress_zone_);
     lv_obj_set_size(xp_bar_bg_, width_ - 16, kXpBarHeight);
-    lv_obj_set_pos(xp_bar_bg_, 8, height_ - kXpBarHeight - 2);
+    lv_obj_set_pos(xp_bar_bg_, 0, kProgressZoneHeight - kXpBarHeight - 1);
     lv_obj_set_style_radius(xp_bar_bg_, 0, LV_PART_MAIN);
     lv_obj_set_style_border_width(xp_bar_bg_, 1, LV_PART_MAIN);
     lv_obj_set_style_pad_all(xp_bar_bg_, 0, LV_PART_MAIN);
@@ -766,6 +945,85 @@ void FreenoveLcdDisplay::SetupUI() {
     lv_label_set_long_mode(device_info_label_, LV_LABEL_LONG_DOT);
     lv_label_set_text(device_info_label_, "Freenove ESP32-S3 • Minecraft UI");
 
+    // -------------------------------------------------------------------------
+    // Zone 6: Mini Monthly Calendar & Schedule Modal Overlay
+    // -------------------------------------------------------------------------
+    calendar_overlay_ = lv_obj_create(screen);
+    lv_obj_set_size(calendar_overlay_, width_, height_);
+    lv_obj_set_pos(calendar_overlay_, 0, 0);
+    lv_obj_set_style_radius(calendar_overlay_, 0, LV_PART_MAIN);
+    lv_obj_set_style_border_width(calendar_overlay_, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(calendar_overlay_, 0, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(calendar_overlay_, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(calendar_overlay_, LV_OPA_70, LV_PART_MAIN);
+    lv_obj_set_scrollbar_mode(calendar_overlay_, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_remove_flag(calendar_overlay_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(calendar_overlay_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(calendar_overlay_, OnCalendarCloseCb, LV_EVENT_CLICKED, this);
+    lv_obj_add_flag(calendar_overlay_, LV_OBJ_FLAG_HIDDEN);
+
+    calendar_modal_ = lv_obj_create(calendar_overlay_);
+    lv_obj_set_size(calendar_modal_, width_ - 16, height_ - 12);
+    lv_obj_center(calendar_modal_);
+    lv_obj_add_flag(calendar_modal_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_radius(calendar_modal_, kVoxelRadius, LV_PART_MAIN);
+    lv_obj_set_style_border_width(calendar_modal_, 2, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(calendar_modal_, 6, LV_PART_MAIN);
+    lv_obj_set_scrollbar_mode(calendar_modal_, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_remove_flag(calendar_modal_, LV_OBJ_FLAG_SCROLLABLE);
+
+    calendar_modal_title_ = lv_label_create(calendar_modal_);
+    lv_obj_set_style_text_font(calendar_modal_title_, text_font, LV_PART_MAIN);
+    lv_label_set_text(calendar_modal_title_, "Lịch tháng");
+    lv_obj_set_pos(calendar_modal_title_, 2, 0);
+
+    calendar_close_btn_ = CreateVoxelButton(calendar_modal_, 32, 24);
+    lv_obj_set_pos(calendar_close_btn_, 256, 0);
+    lv_obj_add_event_cb(calendar_close_btn_, OnCalendarCloseCb, LV_EVENT_CLICKED, this);
+    calendar_close_label_ = lv_label_create(calendar_close_btn_);
+    lv_obj_set_style_text_font(calendar_close_label_, icon_font, LV_PART_MAIN);
+    lv_label_set_text(calendar_close_label_, FREENOVE_ICON_CLOSE);
+    lv_obj_center(calendar_close_label_);
+
+    for (int col = 0; col < 7; ++col) {
+        lv_obj_t* dow = lv_label_create(calendar_modal_);
+        lv_obj_set_size(dow, 40, 15);
+        lv_obj_set_pos(dow, 4 + col * 40, 26);
+        lv_obj_set_style_text_font(dow, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_align(dow, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+        lv_label_set_text(dow, kDowShort[col]);
+        calendar_dow_labels_[col] = dow;
+    }
+
+    for (int idx = 0; idx < 42; ++idx) {
+        int row = idx / 7;
+        int col = idx % 7;
+        lv_obj_t* day = lv_label_create(calendar_modal_);
+        lv_obj_set_size(day, 40, 16);
+        lv_obj_set_pos(day, 4 + col * 40, 42 + row * 17);
+        lv_obj_set_style_text_font(day, &lv_font_montserrat_14, LV_PART_MAIN);
+        lv_obj_set_style_text_align(day, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+        lv_obj_set_style_radius(day, 0, LV_PART_MAIN);
+        lv_label_set_text(day, "");
+        calendar_day_labels_[idx] = day;
+    }
+
+    for (int i = 0; i < 3; ++i) {
+        lv_obj_t* ev = lv_label_create(calendar_modal_);
+        lv_obj_set_width(ev, 284);
+        lv_label_set_long_mode(ev, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_font(ev, text_font, LV_PART_MAIN);
+        lv_obj_set_pos(ev, 2, 146 + i * 22);
+        if (kCalEvents[i][0] != '\0') {
+            char line[60];
+            snprintf(line, sizeof(line), "• %s", kCalEvents[i]);
+            lv_label_set_text(ev, line);
+        } else {
+            lv_label_set_text(ev, "");
+        }
+        calendar_event_labels_[i] = ev;
+    }
+
     ApplyPalette();
     UpdateStageLayout();
     UpdateVisualState(Application::GetInstance().GetDeviceState(), true);
@@ -775,17 +1033,21 @@ void FreenoveLcdDisplay::ApplyFonts(const lv_font_t* text_font, const lv_font_t*
     lv_obj_t* screen = lv_screen_active();
     lv_obj_set_style_text_font(screen, text_font, LV_PART_MAIN);
 
-    for (lv_obj_t* lbl : {network_label_, mute_label_, battery_label_, btn_settings_label_,
-                          settings_close_label_, vol_icon_label_, bright_icon_label_}) {
+    for (lv_obj_t* lbl : {network_label_, mute_label_, battery_label_, btn_calendar_label_,
+                          btn_settings_label_, settings_close_label_, calendar_close_label_,
+                          vol_icon_label_, bright_icon_label_}) {
         if (lbl != nullptr) {
             lv_obj_set_style_text_font(lbl, icon_font, LV_PART_MAIN);
         }
     }
 
     for (lv_obj_t* lbl : {status_label_, notification_label_, chat_message_label_,
-                          low_battery_label_, clock_date_label_, avatar_hint_label_,
-                          settings_title_label_, color_row_label_, dark_switch_label_,
-                          subtitle_switch_label_, wifi_cfg_label_, reboot_label_}) {
+                          low_battery_label_, weather_main_label_, clock_date_label_,
+                          calendar_event_label_, progress_label_, avatar_hint_label_,
+                          settings_title_label_, calendar_modal_title_, color_row_label_,
+                          dark_switch_label_, subtitle_switch_label_, wifi_cfg_label_,
+                          reboot_label_, calendar_event_labels_[0], calendar_event_labels_[1],
+                          calendar_event_labels_[2]}) {
         if (lbl != nullptr) {
             lv_obj_set_style_text_font(lbl, text_font, LV_PART_MAIN);
         }
@@ -822,7 +1084,8 @@ void FreenoveLcdDisplay::ApplyPalette() {
     }
 
     for (lv_obj_t* lbl : {network_label_, status_label_, notification_label_, mute_label_,
-                          battery_label_, emoji_label_, clock_hm_label_}) {
+                          battery_label_, emoji_label_, clock_hm_label_, weather_main_label_,
+                          clock_date_label_, calendar_modal_title_}) {
         if (lbl != nullptr) {
             lv_obj_set_style_text_color(lbl, p.text_primary, LV_PART_MAIN);
         }
@@ -830,21 +1093,52 @@ void FreenoveLcdDisplay::ApplyPalette() {
     if (clock_sec_label_ != nullptr) {
         lv_obj_set_style_text_color(clock_sec_label_, p.primary_accent, LV_PART_MAIN);
     }
-    for (lv_obj_t* lbl :
-         {battery_pct_label_, clock_date_label_, clock_meta_label_, avatar_hint_label_}) {
+    if (progress_pct_label_ != nullptr) {
+        lv_obj_set_style_text_color(progress_pct_label_, p.primary_accent, LV_PART_MAIN);
+    }
+    for (lv_obj_t* lbl : {battery_pct_label_, weather_sub_label_, calendar_event_label_,
+                          clock_meta_label_, progress_label_, avatar_hint_label_,
+                          calendar_event_labels_[0], calendar_event_labels_[1],
+                          calendar_event_labels_[2]}) {
         if (lbl != nullptr) {
             lv_obj_set_style_text_color(lbl, p.text_secondary, LV_PART_MAIN);
         }
     }
 
-    if (btn_settings_ != nullptr) {
-        lv_obj_set_style_bg_color(btn_settings_, p.button_bg, LV_PART_MAIN);
-        lv_obj_set_style_bg_color(btn_settings_, p.button_pressed_bg,
-                                  StyleSel(LV_PART_MAIN, LV_STATE_PRESSED));
-        lv_obj_set_style_border_color(btn_settings_, p.card_border, LV_PART_MAIN);
+    if (weather_card_ != nullptr) {
+        lv_obj_set_style_bg_color(weather_card_, p.card_bg, LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(weather_card_, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_border_color(
+            weather_card_, lv_color_hex(WeatherAccentHex(weather_code_, weather_temp_c_, weather_valid_)),
+            LV_PART_MAIN);
     }
-    if (btn_settings_label_ != nullptr) {
-        lv_obj_set_style_text_color(btn_settings_label_, p.text_primary, LV_PART_MAIN);
+    if (calendar_card_ != nullptr) {
+        lv_obj_set_style_bg_color(calendar_card_, p.card_bg, LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(calendar_card_, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_border_color(calendar_card_, p.primary_accent, LV_PART_MAIN);
+    }
+
+    for (lv_obj_t* btn : {btn_calendar_, btn_settings_, calendar_close_btn_}) {
+        if (btn != nullptr) {
+            lv_obj_set_style_bg_color(btn, p.button_bg, LV_PART_MAIN);
+            lv_obj_set_style_bg_color(btn, p.button_pressed_bg,
+                                      StyleSel(LV_PART_MAIN, LV_STATE_PRESSED));
+            lv_obj_set_style_border_color(btn, p.card_border, LV_PART_MAIN);
+        }
+    }
+    for (lv_obj_t* lbl : {btn_calendar_label_, btn_settings_label_, calendar_close_label_}) {
+        if (lbl != nullptr) {
+            lv_obj_set_style_text_color(lbl, p.text_primary, LV_PART_MAIN);
+        }
+    }
+    if (calendar_modal_ != nullptr) {
+        lv_obj_set_style_bg_color(calendar_modal_, p.card_bg, LV_PART_MAIN);
+        lv_obj_set_style_border_color(calendar_modal_, p.card_border, LV_PART_MAIN);
+    }
+    for (int col = 0; col < 7; ++col) {
+        if (calendar_dow_labels_[col] != nullptr) {
+            lv_obj_set_style_text_color(calendar_dow_labels_[col], p.text_secondary, LV_PART_MAIN);
+        }
     }
 
     if (xp_bar_bg_ != nullptr) {
@@ -945,20 +1239,290 @@ void FreenoveLcdDisplay::ApplyPalette() {
 }
 
 void FreenoveLcdDisplay::UpdateXpBar(int battery_level, DeviceState state) {
-    if (xp_bar_fill_ == nullptr) {
+    if (xp_bar_fill_ == nullptr || !FREENOVE_PROGRESS_ENABLED) {
         return;
     }
+
     int pct = battery_level;
+    const char* label = FREENOVE_PROGRESS_LABEL_IDLE;
+
+    if (state == kDeviceStateUpgrading && progress_override_pct_ >= 0) {
+        pct = progress_override_pct_;
+        label = "Tiến trình cập nhật";
+    } else if (state == kDeviceStateListening) {
+        progress_anim_tick_ = (progress_anim_tick_ + 1) % 4;
+        static constexpr int kPulse[4] = {45, 72, 95, 68};
+        pct = kPulse[progress_anim_tick_];
+        label = FREENOVE_PROGRESS_LABEL_LISTENING;
+    } else if (state == kDeviceStateSpeaking || state == kDeviceStateNotifying) {
+        progress_anim_tick_ = (progress_anim_tick_ + 1) % 4;
+        static constexpr int kPulse[4] = {60, 88, 100, 76};
+        pct = kPulse[progress_anim_tick_];
+        label = FREENOVE_PROGRESS_LABEL_SPEAKING;
+    } else if (state == kDeviceStateConnecting || state == kDeviceStateActivating ||
+               state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {
+        progress_anim_tick_ = (progress_anim_tick_ + 1) % 4;
+        static constexpr int kSteps[4] = {25, 50, 75, 92};
+        pct = kSteps[progress_anim_tick_];
+        label = FREENOVE_PROGRESS_LABEL_CONNECT;
+    } else {
+        // Standby / Idle mode: configurable via WebApp (0=day %, 1=battery %, 2=humidity %)
+        if (FREENOVE_PROGRESS_IDLE_MODE == 0) {
+            time_t now = time(nullptr);
+            struct tm tm_now = {};
+            localtime_r(&now, &tm_now);
+            if (tm_now.tm_year >= 2025 - 1900) {
+                pct = ((tm_now.tm_hour * 60 + tm_now.tm_min) * 100) / 1440;
+            }
+        } else if (FREENOVE_PROGRESS_IDLE_MODE == 2 && weather_valid_) {
+            pct = weather_humidity_;
+        }
+    }
+
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
+
+    const lv_color_t accent = GetStateAccentColor(state, IsDarkTheme());
     const int max_w = width_ - 18;
-    const bool active_audio =
-        (state == kDeviceStateListening || state == kDeviceStateSpeaking ||
-         state == kDeviceStateConnecting || state == kDeviceStateWifiConfiguring);
-    const int target_w = active_audio ? max_w : (max_w * pct) / 100;
+    const int target_w = (max_w * pct) / 100;
     lv_obj_set_width(xp_bar_fill_, target_w < 2 ? 2 : target_w);
-    lv_obj_set_style_bg_color(xp_bar_fill_, GetStateAccentColor(state, IsDarkTheme()),
-                              LV_PART_MAIN);
+    lv_obj_set_style_bg_color(xp_bar_fill_, accent, LV_PART_MAIN);
+
+    SetLabelTextIfChanged(progress_label_, label);
+    if (progress_pct_label_ != nullptr) {
+        char pbuf[10];
+        snprintf(pbuf, sizeof(pbuf), "%d%%", pct);
+        SetLabelTextIfChanged(progress_pct_label_, pbuf);
+        lv_obj_set_style_text_color(progress_pct_label_, accent, LV_PART_MAIN);
+    }
+}
+
+void FreenoveLcdDisplay::UpdateChipTemperature() {
+    if (temp_sensor_ == nullptr || !FREENOVE_WEATHER_SHOW_CHIP_TEMP) {
+        return;
+    }
+    const int64_t now_us = esp_timer_get_time();
+    if (chip_temp_valid_ && (now_us - last_chip_temp_us_ < 5000000LL)) {
+        return;
+    }
+    last_chip_temp_us_ = now_us;
+    float celsius = 0.0f;
+    if (temperature_sensor_get_celsius(temp_sensor_, &celsius) == ESP_OK) {
+        chip_temp_c_ = celsius;
+        chip_temp_valid_ = true;
+    }
+}
+
+void FreenoveLcdDisplay::UpdateWeatherWidgets() {
+    if (weather_card_ == nullptr || !FREENOVE_WEATHER_ENABLED) {
+        return;
+    }
+    char main_buf[64];
+    if (weather_valid_) {
+        snprintf(main_buf, sizeof(main_buf), "%s %.0f°C • %s", FREENOVE_WEATHER_CITY,
+                 static_cast<double>(weather_temp_c_), weather_desc_.c_str());
+    } else {
+        snprintf(main_buf, sizeof(main_buf), "%s • Đang cập nhật...", FREENOVE_WEATHER_CITY);
+    }
+    SetLabelTextIfChanged(weather_main_label_, main_buf);
+
+    char sub_buf[64];
+    if (weather_valid_ && chip_temp_valid_ && FREENOVE_WEATHER_SHOW_CHIP_TEMP) {
+        snprintf(sub_buf, sizeof(sub_buf), "RH %d%%  |  Chip %.0fC", weather_humidity_,
+                 static_cast<double>(chip_temp_c_));
+    } else if (weather_valid_) {
+        snprintf(sub_buf, sizeof(sub_buf), "RH %d%%  |  Open-Meteo", weather_humidity_);
+    } else if (chip_temp_valid_ && FREENOVE_WEATHER_SHOW_CHIP_TEMP) {
+        snprintf(sub_buf, sizeof(sub_buf), "Chip %.0fC  |  Wi-Fi...",
+                 static_cast<double>(chip_temp_c_));
+    } else {
+        snprintf(sub_buf, sizeof(sub_buf), "Open-Meteo ready");
+    }
+    SetLabelTextIfChanged(weather_sub_label_, sub_buf);
+
+    lv_obj_set_style_border_color(
+        weather_card_,
+        lv_color_hex(WeatherAccentHex(weather_code_, weather_temp_c_, weather_valid_)),
+        LV_PART_MAIN);
+}
+
+void FreenoveLcdDisplay::MaybeStartWeatherSync(DeviceState state) {
+    if (!FREENOVE_WEATHER_ENABLED || state != kDeviceStateIdle) {
+        return;
+    }
+    if (!WifiManager::GetInstance().IsConnected()) {
+        return;
+    }
+    const int64_t now_us = esp_timer_get_time();
+    const int64_t interval_us =
+        weather_valid_ ? (static_cast<int64_t>(FREENOVE_WEATHER_REFRESH_MIN) * 60LL * 1000000LL)
+                       : (45LL * 1000000LL);
+    if (last_weather_fetch_us_ != 0 && (now_us - last_weather_fetch_us_) < interval_us) {
+        return;
+    }
+    bool expected = false;
+    if (!weather_fetching_.compare_exchange_strong(expected, true)) {
+        return;
+    }
+    last_weather_fetch_us_ = now_us;
+    if (xTaskCreate(WeatherSyncTask, "weather_sync", 4096, this, 1, nullptr) != pdPASS) {
+        weather_fetching_.store(false);
+    }
+}
+
+void FreenoveLcdDisplay::WeatherSyncTask(void* arg) {
+    auto* self = static_cast<FreenoveLcdDisplay*>(arg);
+    auto network = Board::GetInstance().GetNetwork();
+    if (network != nullptr) {
+        auto http = network->CreateHttp(0);
+        if (http != nullptr) {
+            std::string url = std::string("http://api.open-meteo.com/v1/forecast?latitude=") +
+                              FREENOVE_WEATHER_LAT + "&longitude=" + FREENOVE_WEATHER_LON +
+                              "&current=temperature_2m,relative_humidity_2m,weather_code&timezone=auto";
+            http->SetHeader("User-Agent", "XiaoZhi-Freenove/1.0");
+            if (auto opened = http->Open("GET", url); opened) {
+                auto code = http->GetStatusCode();
+                if (code && *code == 200) {
+                    std::string body = http->ReadAll();
+                    http->Close();
+                    cJSON* root = cJSON_Parse(body.c_str());
+                    if (root != nullptr) {
+                        cJSON* cur = cJSON_GetObjectItem(root, "current");
+                        if (cJSON_IsObject(cur)) {
+                            cJSON* t = cJSON_GetObjectItem(cur, "temperature_2m");
+                            cJSON* h = cJSON_GetObjectItem(cur, "relative_humidity_2m");
+                            cJSON* wc = cJSON_GetObjectItem(cur, "weather_code");
+                            cJSON* time_str = cJSON_GetObjectItem(cur, "time");
+                            // Fallback clock sync from Open-Meteo local time if OTA server_time was unavailable
+                            if (cJSON_IsString(time_str) && time_str->valuestring != nullptr) {
+                                time_t now_t = time(nullptr);
+                                struct tm cur_tm = {};
+                                localtime_r(&now_t, &cur_tm);
+                                if (cur_tm.tm_year < 2025 - 1900) {
+                                    int yy = 0, mo = 0, dd = 0, hh = 0, mi = 0;
+                                    if (sscanf(time_str->valuestring, "%d-%d-%dT%d:%d", &yy, &mo,
+                                               &dd, &hh, &mi) == 5 &&
+                                        yy >= 2025) {
+                                        struct tm parsed_tm = {};
+                                        parsed_tm.tm_year = yy - 1900;
+                                        parsed_tm.tm_mon = mo - 1;
+                                        parsed_tm.tm_mday = dd;
+                                        parsed_tm.tm_hour = hh;
+                                        parsed_tm.tm_min = mi;
+                                        time_t epoch = mktime(&parsed_tm);
+                                        if (epoch > 0) {
+                                            struct timeval tv = {.tv_sec = epoch, .tv_usec = 0};
+                                            settimeofday(&tv, nullptr);
+                                            ESP_LOGI(TAG, "Synced fallback clock from Open-Meteo: %s",
+                                                     time_str->valuestring);
+                                        }
+                                    }
+                                }
+                            }
+                            if (cJSON_IsNumber(t)) {
+                                float temp_val = static_cast<float>(t->valuedouble);
+                                int hum_val = cJSON_IsNumber(h) ? h->valueint : 0;
+                                int wcode = cJSON_IsNumber(wc) ? wc->valueint : 0;
+                                std::string desc = WmoCodeToVi(wcode);
+                                ESP_LOGI(TAG, "Weather synced (%s): %.1fC, RH %d%%, code %d (%s)",
+                                         FREENOVE_WEATHER_CITY, static_cast<double>(temp_val),
+                                         hum_val, wcode, desc.c_str());
+                                Application::GetInstance().Schedule(
+                                    [self, temp_val, hum_val, wcode, desc]() {
+                                        {
+                                            DisplayLockGuard lock(self);
+                                            self->weather_temp_c_ = temp_val;
+                                            self->weather_humidity_ = hum_val;
+                                            self->weather_code_ = wcode;
+                                            self->weather_desc_ = desc;
+                                            self->weather_valid_ = true;
+                                            self->UpdateWeatherWidgets();
+                                            self->UpdateXpBar(
+                                                self->last_battery_level_,
+                                                Application::GetInstance().GetDeviceState());
+                                        }
+                                        if (FREENOVE_WEATHER_NOTIFY) {
+                                            char toast[72];
+                                            snprintf(toast, sizeof(toast), "%s %.0f°C • %s",
+                                                     FREENOVE_WEATHER_CITY,
+                                                     static_cast<double>(temp_val), desc.c_str());
+                                            self->ShowNotification(toast, 4000);
+                                        }
+                                    });
+                            }
+                        }
+                        cJSON_Delete(root);
+                    }
+                } else {
+                    http->Close();
+                }
+            }
+        }
+    }
+    self->weather_fetching_.store(false);
+    vTaskDelete(nullptr);
+}
+
+void FreenoveLcdDisplay::PopulateCalendarGrid() {
+    time_t now = time(nullptr);
+    struct tm tm_now = {};
+    localtime_r(&now, &tm_now);
+
+    const Palette p = GetPalette(IsDarkTheme());
+    int year = (tm_now.tm_year >= 2025 - 1900) ? (tm_now.tm_year + 1900) : 2026;
+    int month = (tm_now.tm_year >= 2025 - 1900) ? (tm_now.tm_mon + 1) : 11;
+    int today = (tm_now.tm_year >= 2025 - 1900) ? tm_now.tm_mday : 28;
+
+    if (calendar_modal_title_ != nullptr) {
+        char tbuf[32];
+        snprintf(tbuf, sizeof(tbuf), "Tháng %02d / %04d", month, year);
+        SetLabelTextIfChanged(calendar_modal_title_, tbuf);
+    }
+
+    struct tm first = {};
+    first.tm_year = year - 1900;
+    first.tm_mon = month - 1;
+    first.tm_mday = 1;
+    mktime(&first);
+    int first_col = (first.tm_wday + 6) % 7;  // Monday = 0
+    int dim = DaysInMonth(year, month);
+
+    for (int i = 0; i < 42; ++i) {
+        lv_obj_t* lbl = calendar_day_labels_[i];
+        if (lbl == nullptr) continue;
+        int day_num = i - first_col + 1;
+        if (day_num < 1 || day_num > dim) {
+            SetLabelTextIfChanged(lbl, "");
+            lv_obj_set_style_bg_opa(lbl, LV_OPA_TRANSP, LV_PART_MAIN);
+            lv_obj_set_style_text_color(lbl, p.text_secondary, LV_PART_MAIN);
+        } else {
+            char dbuf[6];
+            snprintf(dbuf, sizeof(dbuf), "%d", day_num);
+            SetLabelTextIfChanged(lbl, dbuf);
+            if (day_num == today) {
+                lv_obj_set_style_bg_color(lbl, p.primary_accent, LV_PART_MAIN);
+                lv_obj_set_style_bg_opa(lbl, LV_OPA_COVER, LV_PART_MAIN);
+                lv_obj_set_style_text_color(lbl, lv_color_black(), LV_PART_MAIN);
+            } else {
+                lv_obj_set_style_bg_opa(lbl, LV_OPA_TRANSP, LV_PART_MAIN);
+                lv_obj_set_style_text_color(lbl, p.text_primary, LV_PART_MAIN);
+            }
+        }
+    }
+}
+
+void FreenoveLcdDisplay::OpenCalendarOverlay() {
+    if (calendar_overlay_ == nullptr) return;
+    if (settings_overlay_ != nullptr) {
+        lv_obj_add_flag(settings_overlay_, LV_OBJ_FLAG_HIDDEN);
+    }
+    PopulateCalendarGrid();
+    lv_obj_remove_flag(calendar_overlay_, LV_OBJ_FLAG_HIDDEN);
+}
+
+void FreenoveLcdDisplay::CloseCalendarOverlay() {
+    if (calendar_overlay_ == nullptr) return;
+    lv_obj_add_flag(calendar_overlay_, LV_OBJ_FLAG_HIDDEN);
 }
 
 void FreenoveLcdDisplay::UpdateStageLayout() {
@@ -1041,12 +1605,29 @@ void FreenoveLcdDisplay::UpdateStandbyClock(bool force) {
                          tm_now.tm_mday, tm_now.tm_mon + 1, tm_now.tm_year + 1900);
                 SetLabelTextIfChanged(clock_date_label_, date_buf);
             }
+            if (calendar_event_label_ != nullptr && FREENOVE_CALENDAR_ENABLED) {
+                int active_count = 0;
+                const char* active_events[3] = {nullptr, nullptr, nullptr};
+                for (int i = 0; i < 3; ++i) {
+                    if (kCalEvents[i][0] != '\0') {
+                        active_events[active_count++] = kCalEvents[i];
+                    }
+                }
+                if (active_count > 0) {
+                    int slot = (tm_now.tm_sec / 15) % active_count;
+                    SetLabelTextIfChanged(calendar_event_label_, active_events[slot]);
+                } else {
+                    SetLabelTextIfChanged(calendar_event_label_, "Chạm xem lịch tháng");
+                }
+            }
         } else {
             SetLabelTextIfChanged(clock_hm_label_, "--:--");
             SetLabelTextIfChanged(clock_sec_label_, "");
-            SetLabelTextIfChanged(clock_date_label_, "Đang đồng bộ giờ...");
+            SetLabelTextIfChanged(clock_date_label_, "Đang đồng bộ lịch...");
         }
     }
+
+    UpdateWeatherWidgets();
 
     if (clock_meta_label_ != nullptr) {
         auto& wifi = WifiManager::GetInstance();
@@ -1128,6 +1709,16 @@ void FreenoveLcdDisplay::SetChatMessage(const char* role, const char* content) {
     const bool has_text = (content != nullptr && content[0] != '\0');
     lv_label_set_text(chat_message_label_, has_text ? content : "");
     lv_obj_scroll_to_y(bottom_bar_, 0, LV_ANIM_OFF);
+
+    if (current_chat_role_ == "system" && has_text) {
+        int parsed = TryParseLeadingPercent(content);
+        if (parsed >= 0) {
+            progress_override_pct_ = parsed;
+            UpdateXpBar(last_battery_level_, Application::GetInstance().GetDeviceState());
+        }
+    } else if (!has_text) {
+        progress_override_pct_ = -1;
+    }
 
     const Palette p = GetPalette(IsDarkTheme());
     lv_color_t tint = p.assistant_tint;
@@ -1268,6 +1859,9 @@ void FreenoveLcdDisplay::UpdateStatusBar(bool update_all) {
     const bool has_battery = board.GetBatteryLevel(level, charging, discharging);
     const auto state = Application::GetInstance().GetDeviceState();
 
+    UpdateChipTemperature();
+    MaybeStartWeatherSync(state);
+
     DisplayLockGuard lock(this);
     if (has_battery && battery_pct_label_ != nullptr &&
         (update_all || level != last_battery_level_)) {
@@ -1275,9 +1869,9 @@ void FreenoveLcdDisplay::UpdateStatusBar(bool update_all) {
         char pct[12];
         snprintf(pct, sizeof(pct), "%d%%", level);
         SetLabelTextIfChanged(battery_pct_label_, pct);
-        UpdateXpBar(level, state);
     }
 
+    UpdateXpBar(last_battery_level_, state);
     UpdateVisualState(state);
     UpdateStandbyClock(update_all);
 }
@@ -1347,10 +1941,18 @@ void FreenoveLcdDisplay::RefreshSettingsValues() {
         size_t free_kb = SystemInfo::GetFreeHeapSize() / 1024;
         char info[96];
         if (wifi.IsConnected()) {
-            snprintf(info, sizeof(info), "%s | %s | %uKB", wifi.GetSsid().c_str(),
-                     wifi.GetIpAddress().c_str(), static_cast<unsigned>(free_kb));
+            if (chip_temp_valid_ && FREENOVE_WEATHER_SHOW_CHIP_TEMP) {
+                snprintf(info, sizeof(info), "%s | %s | %.0fC | %uKB", wifi.GetSsid().c_str(),
+                         wifi.GetIpAddress().c_str(), static_cast<double>(chip_temp_c_),
+                         static_cast<unsigned>(free_kb));
+            } else {
+                snprintf(info, sizeof(info), "%s | %s | %uKB", wifi.GetSsid().c_str(),
+                         wifi.GetIpAddress().c_str(), static_cast<unsigned>(free_kb));
+            }
         } else {
-            snprintf(info, sizeof(info), "AP: Xiaozhi-D4DC (192.168.4.1) | %uKB",
+            auto ap_ssid = wifi.GetApSsid();
+            snprintf(info, sizeof(info), "AP: %s (192.168.4.1) | %uKB",
+                     ap_ssid.empty() ? "Xiaozhi" : ap_ssid.c_str(),
                      static_cast<unsigned>(free_kb));
         }
         lv_label_set_text(device_info_label_, info);
@@ -1360,6 +1962,9 @@ void FreenoveLcdDisplay::RefreshSettingsValues() {
 void FreenoveLcdDisplay::OpenSettingsOverlay() {
     if (settings_overlay_ == nullptr) {
         return;
+    }
+    if (calendar_overlay_ != nullptr) {
+        lv_obj_add_flag(calendar_overlay_, LV_OBJ_FLAG_HIDDEN);
     }
     RefreshSettingsValues();
     lv_obj_remove_flag(settings_overlay_, LV_OBJ_FLAG_HIDDEN);
@@ -1399,6 +2004,20 @@ void FreenoveLcdDisplay::OnTalkClickCb(lv_event_t* e) {
 void FreenoveLcdDisplay::OnTalkLongPressCb(lv_event_t* e) {
     (void)e;
     Application::GetInstance().StartListening();
+}
+
+void FreenoveLcdDisplay::OnCalendarClickCb(lv_event_t* e) {
+    auto* self = static_cast<FreenoveLcdDisplay*>(lv_event_get_user_data(e));
+    if (self != nullptr) {
+        self->OpenCalendarOverlay();
+    }
+}
+
+void FreenoveLcdDisplay::OnCalendarCloseCb(lv_event_t* e) {
+    auto* self = static_cast<FreenoveLcdDisplay*>(lv_event_get_user_data(e));
+    if (self != nullptr) {
+        self->CloseCalendarOverlay();
+    }
 }
 
 void FreenoveLcdDisplay::OnSettingsClickCb(lv_event_t* e) {

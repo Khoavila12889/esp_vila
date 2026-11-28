@@ -151,15 +151,28 @@
     background: var(--primary-accent);
   }
   .stage {
-    position: absolute; left: 0; top: 31px; width: 320px; height: 200px;
+    position: absolute; left: 0; top: 31px; width: 320px; height: 185px;
     background: transparent; cursor: pointer;
   }
-  .clock-panel { position: absolute; left: 14px; top: 10px; width: 202px; height: 184px; }
-  .clock-row { display: flex; align-items: baseline; gap: 4px; padding: 32px 0 0 0; }
-  .clock-hm { font-size: 32px; font-weight: 700; line-height: 1.05; letter-spacing: 2px; color: var(--txt-1); }
+  .clock-panel { position: absolute; left: 10px; top: 4px; width: 204px; height: 178px; display: flex; flex-direction: column; gap: 4px; }
+  .clock-row { display: flex; align-items: baseline; gap: 4px; padding: 0; }
+  .clock-hm { font-size: 30px; font-weight: 700; line-height: 1.0; letter-spacing: 2px; color: var(--txt-1); }
   .clock-sec { font-size: 13px; font-weight: 700; color: var(--primary-accent); }
-  .clock-date { padding: 14px 0 0 0; font-size: 14px; color: var(--txt-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .clock-meta { padding: 18px 0 0 0; font-size: 12px; color: var(--txt-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .weather-card {
+    background: var(--card-bg); border: 1px solid var(--card-border);
+    border-left: 3px solid var(--primary-accent); border-radius: var(--card-radius);
+    padding: 3px 6px; display: flex; flex-direction: column; gap: 1px;
+  }
+  .weather-main { font-size: 12px; font-weight: 700; color: var(--txt-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .weather-sub { font-size: 10.5px; color: var(--txt-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cal-card {
+    background: var(--card-bg); border: 1px solid var(--card-border);
+    border-left: 3px solid var(--state-accent); border-radius: var(--card-radius);
+    padding: 3px 6px; display: flex; flex-direction: column; gap: 1px; cursor: pointer;
+  }
+  .clock-date { font-size: 11.5px; font-weight: 700; color: var(--txt-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cal-event { font-size: 10.5px; color: var(--txt-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .clock-meta { font-size: 10.5px; color: var(--txt-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-top: 2px; }
   .avatar-frame {
     position: absolute; border-radius: var(--card-radius);
     border: 3px solid var(--state-accent);
@@ -169,24 +182,65 @@
   }
   .avatar-frame.active-border { border-width: 4px; }
   .avatar-hint {
-    position: absolute; text-align: center; font-size: 13px; color: var(--txt-2);
+    position: absolute; text-align: center; font-size: 12px; color: var(--txt-2);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .subtitle-card {
-    position: absolute; left: 8px; top: 167px; width: 304px; height: 62px;
+    position: absolute; left: 8px; top: 152px; width: 304px; height: 60px;
     border-radius: var(--card-radius); border-left: 4px solid var(--primary-accent);
-    background: var(--asst-tint); padding: 5px 8px 5px 10px;
-    font-size: 13px; line-height: 1.3; overflow-y: auto; display: none;
+    background: var(--asst-tint); padding: 4px 8px 4px 10px;
+    font-size: 12.5px; line-height: 1.28; overflow-y: auto; display: none;
   }
   .subtitle-card.show { display: block; }
   .subtitle-card.user { background: var(--user-tint); border-left-color: var(--user-accent); }
   .subtitle-card.system { background: var(--sys-tint); border-left-color: var(--sys-accent); }
+  .progress-zone {
+    position: absolute; left: 8px; top: 216px; width: 304px; height: 22px;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .progress-head {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 10px; line-height: 11px; color: var(--txt-2);
+  }
+  .progress-head b { color: var(--primary-accent); font-weight: 700; }
   .xp-bar-bg {
-    position: absolute; left: 8px; top: 233px; width: 304px; height: 5px;
+    width: 304px; height: 7px;
     background: var(--top-bar-bg); border: 1px solid var(--card-border);
   }
   .xp-bar-fill {
     height: 100%; background: var(--state-accent); transition: width 0.2s ease, background 0.2s ease;
+  }
+  .cal-modal {
+    width: 304px; height: 226px; background: var(--card-bg);
+    border: 2px solid var(--card-border); border-radius: var(--card-radius);
+    padding: 6px 8px; display: flex; flex-direction: column; justify-content: space-between; font-size: 11px;
+  }
+  .cal-grid {
+    display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center;
+  }
+  .cal-dow { font-size: 9.5px; font-weight: 700; color: var(--txt-2); }
+  .cal-day { font-size: 10px; padding: 1px 0; color: var(--txt-1); }
+  .cal-day.today { background: var(--primary-accent); color: #000; font-weight: 800; }
+  .cal-day.muted { opacity: 0.28; }
+  .cal-events-box {
+    border-top: 1px solid var(--card-border); padding-top: 4px;
+    display: flex; flex-direction: column; gap: 2px; font-size: 10px; color: var(--txt-2);
+  }
+  .cal-events-box div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .build-progress-wrap {
+    margin-bottom: 8px; background: #0b1324; border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 10px;
+  }
+  .build-progress-meta {
+    display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 5px; color: var(--muted);
+  }
+  .build-progress-meta b { color: var(--accent); }
+  .build-progress-track {
+    width: 100%; height: 8px; background: #1e293b; border-radius: 999px; overflow: hidden;
+  }
+  .build-progress-fill {
+    height: 100%; width: 0%; background: linear-gradient(90deg, #0284c7, #22c55e);
+    transition: width 0.25s ease;
   }
   .overlay {
     position: absolute; inset: 0; background: rgba(0,0,0,0.78);
@@ -299,6 +353,7 @@
   <div class="brand">
     <h1>🎛 Freenove ESP32-S3 UI Studio</h1>
     <span id="idfBadge" class="badge">ESP-IDF...</span>
+    <span id="serverBadge" class="badge ok">🏠 VPS Self-host</span>
     <span id="jobBadge" class="badge">Rảnh</span>
   </div>
   <div class="toolbar">
@@ -336,7 +391,8 @@
               <div class="right-grp">
                 <span id="pTopMute" style="display:none;">🔇</span>
                 <span>🔋</span><span class="bat-pct">88%</span>
-                <button id="pBtnSettings" class="top-settings-btn" title="Menu Cài đặt">⚙</button>
+                <button id="pBtnCal" class="top-settings-btn" style="width:24px;" title="Lịch tháng">📅</button>
+                <button id="pBtnSettings" class="top-settings-btn" style="width:24px;" title="Menu Cài đặt">⚙</button>
               </div>
             </div>
             <div class="grass-stripe"></div>
@@ -347,8 +403,15 @@
                   <div id="pClockHM" class="clock-hm">14:40</div>
                   <div id="pClockSec" class="clock-sec">:00</div>
                 </div>
-                <div id="pClockDate" class="clock-date">Thứ 7, 28/11/2026</div>
-                <div id="pClockMeta" class="clock-meta">📶 atpham  |  🔊 70%</div>
+                <div id="pWeatherCard" class="weather-card">
+                  <div id="pWeatherMain" class="weather-main">☀ 29°C • Trời quang</div>
+                  <div id="pWeatherSub" class="weather-sub">TP.HCM • Ẩm 68% • Chip 38°C</div>
+                </div>
+                <div id="pCalCard" class="cal-card" title="Bấm để mở Lịch tháng">
+                  <div id="pClockDate" class="clock-date">Thứ 7, 28/11/2026</div>
+                  <div id="pCalEvent" class="cal-event">• 08:30 Kiểm tra công việc</div>
+                </div>
+                <div id="pClockMeta" class="clock-meta">📶 Xiaomi 15 Ultra  |  🔊 70%</div>
               </div>
 
               <div id="pAvatarFrame" class="avatar-frame"><span id="pEmoji">🤖</span></div>
@@ -357,8 +420,25 @@
 
             <div id="pSubtitle" class="subtitle-card"></div>
 
-            <div class="xp-bar-bg">
-              <div id="pXpFill" class="xp-bar-fill" style="width:88%;"></div>
+            <div id="pProgressZone" class="progress-zone">
+              <div class="progress-head">
+                <span id="pProgressLabel">Tiến trình ngày</span>
+                <b id="pProgressPct">68%</b>
+              </div>
+              <div class="xp-bar-bg">
+                <div id="pXpFill" class="xp-bar-fill" style="width:68%;"></div>
+              </div>
+            </div>
+
+            <div id="pCalOverlay" class="overlay">
+              <div class="cal-modal" onclick="event.stopPropagation()">
+                <div class="s-row">
+                  <div id="pCalModalTitle" class="s-title">📅 Tháng 11 / 2026</div>
+                  <button id="pCalClose" class="s-close">✕</button>
+                </div>
+                <div id="pCalGrid" class="cal-grid"></div>
+                <div id="pCalEventsBox" class="cal-events-box"></div>
+              </div>
             </div>
 
             <div id="pOverlay" class="overlay">
@@ -400,22 +480,33 @@
         <button id="simIdle" class="active" onclick="setPreviewState('idle')">Đồng hồ chờ</button>
         <button id="simListen" onclick="setPreviewState('listening')">Đang nghe</button>
         <button id="simSpeak" onclick="setPreviewState('speaking')">Đang nói</button>
-        <button id="simWifi" onclick="setPreviewState('wifi')">Cấu hình Wi-Fi</button>
-        <button onclick="togglePreviewOverlay()">Popup Cài đặt</button>
-        <button onclick="togglePreviewDark()">Đổi Tối / Sáng</button>
+        <button id="simUpgrade" onclick="setPreviewState('upgrading')">Tiến trình OTA</button>
+        <button id="simWifi" onclick="setPreviewState('wifi')">Wi-Fi</button>
+        <button onclick="togglePreviewCalendar()">📅 Lịch tháng</button>
+        <button onclick="togglePreviewOverlay()">⚙ Cài đặt</button>
+        <button onclick="togglePreviewDark()">🌓 Tối/Sáng</button>
       </div>
     </div>
 
     <div class="card">
       <div class="card-title">
-        <span>💻 Terminal Build / Flash / Serial Log</span>
+        <span>💻 Tiến trình & Terminal Build / Flash / Serial Log</span>
         <div style="display:flex; gap:6px;">
           <button style="padding:4px 8px; font-size:11px;" onclick="runAction('build_full', true)">Build đầy đủ (build.py)</button>
           <button style="padding:4px 8px; font-size:11px;" onclick="runAction('clean', false)">Fullclean</button>
           <button style="padding:4px 8px; font-size:11px;" onclick="clearTerminal()">Xóa log</button>
         </div>
       </div>
-      <div id="terminal" class="terminal">[UI Studio] Sẵn sàng. Chỉnh màu/icon bên phải rồi bấm "⚡ Lưu + Build + Nạp" để cập nhật lên ESP32-S3!</div>
+      <div class="build-progress-wrap">
+        <div class="build-progress-meta">
+          <span id="buildStageText">Sẵn sàng build & nạp firmware</span>
+          <b id="buildPctText">0%</b>
+        </div>
+        <div class="build-progress-track">
+          <div id="buildProgressFill" class="build-progress-fill"></div>
+        </div>
+      </div>
+      <div id="terminal" class="terminal">[UI Studio] Sẵn sàng. Chỉnh Thời tiết / Lịch / Tiến trình / Màu sắc bên phải rồi bấm "⚡ Lưu + Build + Nạp" để cập nhật lên ESP32-S3!</div>
     </div>
   </div>
 
@@ -423,13 +514,186 @@
   <div class="col">
     <div class="card" style="flex:1;">
       <div class="tabs">
-        <button class="active" onclick="switchTab('colors', this)">🎨 Màu sắc</button>
+        <button class="active" onclick="switchTab('widgets', this)">⚡ Server, Wake & Tiện ích</button>
+        <button onclick="switchTab('colors', this)">🎨 Màu sắc</button>
         <button onclick="switchTab('icons', this)">✨ Icon & Chữ</button>
-        <button onclick="switchTab('layout', this)">📐 Bố cục & Cảm ứng</button>
+        <button onclick="switchTab('layout', this)">📐 Bố cục</button>
+      </div>
+
+      <!-- TAB 0: SERVER, WAKE WORD, WEATHER, CALENDAR & PROGRESS -->
+      <div id="tab-widgets" class="tab-pane active">
+        <div class="sec">
+          <h3>0. Chọn Server Build & Test (VPS Self-host ↔ xiaozhi.me)</h3>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
+            <button id="btnSrvVps" onclick="setServerMode('vps')" style="justify-content:center; padding:9px;">🏠 VPS của tôi (Self-host)</button>
+            <button id="btnSrvXiaozhi" onclick="setServerMode('xiaozhi')" style="justify-content:center; padding:9px;">☁ xiaozhi.me (Mặc định)</button>
+          </div>
+          <div id="vpsUrlFields" class="grid-2">
+            <div class="field">
+              <span>VPS OTA URL</span>
+              <input id="sVpsOta" type="text" oninput="cfg.server.vps_ota_url=this.value;" />
+            </div>
+            <div class="field">
+              <span>VPS WebSocket URL (dự phòng)</span>
+              <input id="sVpsWs" type="text" oninput="cfg.server.vps_ws_url=this.value;" />
+            </div>
+          </div>
+          <div id="xiaozhiUrlFields" class="field" style="display:none;">
+            <span>xiaozhi.me OTA URL (Mặc định MQTT+UDP)</span>
+            <input id="sXzOta" type="text" oninput="cfg.server.xiaozhi_ota_url=this.value;" />
+          </div>
+          <p style="margin:6px 0 0; font-size:11.5px; color:var(--muted);">
+            Khi đổi giữa <b>VPS Self-host</b> và <b>xiaozhi.me</b> rồi bấm <b>⚡ Lưu + Build + Nạp</b>, ESP32 tự xóa cache NVS server cũ để kết nối server mới ngay lập tức.
+          </p>
+        </div>
+
+        <div class="sec">
+          <h3>0B. Từ khóa đánh thức gọn (Wake Word: Hi / Nghé)</h3>
+          <div class="check-row">
+            <span>Bộ nhận diện đánh thức</span>
+            <select id="wwMode" onchange="cfg.wake_word.mode=this.value; renderInspector();">
+              <option value="custom">⚡ Từ ngắn gọn: Hi / Nghé (MultiNet7 EN)</option>
+              <option value="wakenet">🔊 Mặc định: Hi, ESP (WakeNet9)</option>
+            </select>
+          </div>
+          <div id="wwCustomFields">
+            <div style="display:flex; gap:6px; flex-wrap:wrap; margin:6px 0;">
+              <button style="padding:4px 8px; font-size:11px;" onclick="applyWakePreset('hi;hey;neh;geh','Hi;Hey;Nghé;Nghé')">Mẫu: Hi / Nghé</button>
+              <button style="padding:4px 8px; font-size:11px;" onclick="applyWakePreset('hi;hey','Hi;Hey')">Mẫu: Chỉ Hi / Hey</button>
+              <button style="padding:4px 8px; font-size:11px;" onclick="applyWakePreset('hi;hello;neh;geh','Hi;Hello;Nghé;Nghé')">Mẫu: Hi / Hello / Nghé</button>
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <span>Từ khóa nhận diện (chữ thường, cách nhau ;)</span>
+                <input id="wwCommands" type="text" oninput="cfg.wake_word.commands=this.value;" />
+              </div>
+              <div class="field">
+                <span>Chữ hiển thị trên màn hình</span>
+                <input id="wwDisplay" type="text" oninput="cfg.wake_word.display=this.value;" />
+              </div>
+            </div>
+            <div class="field" style="margin-top:6px;">
+              <span>Ngưỡng nhận diện (nhỏ = nhạy hơn): <b id="vWwThresh">20</b>%</span>
+              <div class="range-row"><input id="wwThresh" type="range" min="5" max="45" oninput="cfg.wake_word.threshold=Number(this.value); document.getElementById('vWwThresh').textContent=this.value;" /></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="sec">
+          <h3>1. Thông báo Thời tiết & Nhiệt độ (Open-Meteo + Chip)</h3>
+          <div class="check-row">
+            <span>Hiển thị thẻ Thời tiết & Nhiệt độ trên màn hình chờ</span>
+            <input id="wEnabled" type="checkbox" onchange="cfg.weather.enabled=this.checked; renderPreview();" />
+          </div>
+          <div class="check-row">
+            <span>Thông báo thời tiết nhanh trên thanh trạng thái</span>
+            <input id="wNotify" type="checkbox" onchange="cfg.weather.notify=this.checked;" />
+          </div>
+          <div class="check-row">
+            <span>Hiển thị nhiệt độ chip ESP32-S3 (°C)</span>
+            <input id="wChipTemp" type="checkbox" onchange="cfg.weather.show_chip_temp=this.checked; renderPreview();" />
+          </div>
+          <div class="grid-2" style="margin-top:8px;">
+            <div class="field">
+              <span>Chọn nhanh thành phố VN</span>
+              <select id="wCityPreset" onchange="applyCityPreset(this.value)">
+                <option value="">-- Chọn nhanh --</option>
+                <option value="TP.HCM|10.8231|106.6297">TP. Hồ Chí Minh</option>
+                <option value="Hà Nội|21.0285|105.8542">Hà Nội</option>
+                <option value="Đà Nẵng|16.0544|108.2022">Đà Nẵng</option>
+                <option value="Hải Phòng|20.8449|106.6881">Hải Phòng</option>
+                <option value="Cần Thơ|10.0452|105.7469">Cần Thơ</option>
+                <option value="Nha Trang|12.2388|109.1967">Nha Trang</option>
+                <option value="Đà Lạt|11.9404|108.4583">Đà Lạt</option>
+                <option value="Huế|16.4637|107.5909">Huế</option>
+                <option value="Vũng Tàu|10.3460|107.0843">Vũng Tàu</option>
+              </select>
+            </div>
+            <div class="field">
+              <span>Tên địa điểm hiển thị</span>
+              <input id="wCity" type="text" maxlength="24" oninput="cfg.weather.city=this.value; renderPreview();" />
+            </div>
+            <div class="field">
+              <span>Vĩ độ (Latitude)</span>
+              <input id="wLat" type="text" oninput="cfg.weather.latitude=this.value;" />
+            </div>
+            <div class="field">
+              <span>Kinh độ (Longitude)</span>
+              <input id="wLon" type="text" oninput="cfg.weather.longitude=this.value;" />
+            </div>
+          </div>
+          <div class="check-row" style="margin-top:8px;">
+            <span>Chu kỳ tự động cập nhật thời tiết</span>
+            <select id="wRefresh" onchange="cfg.weather.refresh_min=Number(this.value);">
+              <option value="5">Mỗi 5 phút</option>
+              <option value="15">Mỗi 15 phút (Khuyên dùng)</option>
+              <option value="30">Mỗi 30 phút</option>
+              <option value="60">Mỗi 60 phút</option>
+            </select>
+          </div>
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:8px;">
+            <span id="wLiveResult" style="font-size:12px; color:var(--muted);">Chưa thử lấy dữ liệu thời tiết thật</span>
+            <button class="primary" onclick="fetchWeatherPreview()">🌐 Lấy thời tiết thật</button>
+          </div>
+        </div>
+
+        <div class="sec">
+          <h3>2. Lịch & Nhắc việc hôm nay</h3>
+          <div class="check-row">
+            <span>Hiển thị thẻ Lịch & nút Lịch tháng trên màn hình</span>
+            <input id="cEnabled" type="checkbox" onchange="cfg.calendar.enabled=this.checked; renderPreview();" />
+          </div>
+          <div class="field" style="margin-top:6px;">
+            <span>Lịch hẹn / Nhắc việc 1 (hiện trên màn hình chờ)</span>
+            <input id="cEv1" type="text" maxlength="48" oninput="cfg.calendar.event_1=this.value; renderPreview();" />
+          </div>
+          <div class="field" style="margin-top:6px;">
+            <span>Lịch hẹn / Nhắc việc 2 (trong Popup Lịch tháng)</span>
+            <input id="cEv2" type="text" maxlength="48" oninput="cfg.calendar.event_2=this.value; renderPreview();" />
+          </div>
+          <div class="field" style="margin-top:6px;">
+            <span>Lịch hẹn / Nhắc việc 3 (trong Popup Lịch tháng)</span>
+            <input id="cEv3" type="text" maxlength="48" oninput="cfg.calendar.event_3=this.value; renderPreview();" />
+          </div>
+        </div>
+
+        <div class="sec">
+          <h3>3. Thanh Tiến trình (Progress Bar) trên ESP32</h3>
+          <div class="check-row">
+            <span>Hiển thị thanh Tiến trình kèm phần trăm (%)</span>
+            <input id="prEnabled" type="checkbox" onchange="cfg.progress.enabled=this.checked; renderPreview();" />
+          </div>
+          <div class="check-row">
+            <span>Chỉ số hiển thị khi rảnh (Standby)</span>
+            <select id="prIdleMode" onchange="cfg.progress.idle_mode=this.value; renderPreview();">
+              <option value="day">Tiến trình ngày (% giờ trong ngày)</option>
+              <option value="battery">Dung lượng Pin (%)</option>
+              <option value="humidity">Độ ẩm không khí (%)</option>
+            </select>
+          </div>
+          <div class="grid-2" style="margin-top:6px;">
+            <div class="field">
+              <span>Nhãn khi rảnh</span>
+              <input id="prLblIdle" type="text" maxlength="32" oninput="cfg.progress.label_idle=this.value; renderPreview();" />
+            </div>
+            <div class="field">
+              <span>Nhãn khi kết nối</span>
+              <input id="prLblConnect" type="text" maxlength="32" oninput="cfg.progress.label_connecting=this.value; renderPreview();" />
+            </div>
+            <div class="field">
+              <span>Nhãn khi đang nghe</span>
+              <input id="prLblListen" type="text" maxlength="32" oninput="cfg.progress.label_listening=this.value; renderPreview();" />
+            </div>
+            <div class="field">
+              <span>Nhãn khi đang nói</span>
+              <input id="prLblSpeak" type="text" maxlength="32" oninput="cfg.progress.label_speaking=this.value; renderPreview();" />
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- TAB 1: COLORS -->
-      <div id="tab-colors" class="tab-pane active">
+      <div id="tab-colors" class="tab-pane">
         <div class="sec">
           <h3>1. Chỉnh 6 bộ màu chủ đạo (Preset)</h3>
           <div id="presetBar" class="preset-bar"></div>
@@ -547,6 +811,8 @@ let previewVol = 70;
 let previewLastVol = 70;
 let previewShowSub = true;
 let previewOverlayOpen = false;
+let previewCalOpen = false;
+let previewWeather = { temp: 29.0, humidity: 68, desc: 'Trời quang', icon: '☀' };
 let jobRunning = false;
 
 const weekdays = ['Chủ nhật','Thứ 2','Thứ 3','Thứ 4','Thứ 5','Thứ 6','Thứ 7'];
@@ -750,6 +1016,140 @@ function renderInspector() {
   document.getElementById('tSwapXY').checked = cfg.touch.swap_xy;
   document.getElementById('tMirrorX').checked = cfg.touch.mirror_x;
   document.getElementById('tMirrorY').checked = cfg.touch.mirror_y;
+
+  // Server & Wake Word tab controls
+  if (cfg.server) {
+    const isVps = cfg.server.mode !== 'xiaozhi';
+    document.getElementById('btnSrvVps').className = isVps ? 'primary' : '';
+    document.getElementById('btnSrvXiaozhi').className = !isVps ? 'primary' : '';
+    document.getElementById('vpsUrlFields').style.display = isVps ? 'grid' : 'none';
+    document.getElementById('xiaozhiUrlFields').style.display = !isVps ? 'flex' : 'none';
+    document.getElementById('sVpsOta').value = cfg.server.vps_ota_url || '';
+    document.getElementById('sVpsWs').value = cfg.server.vps_ws_url || '';
+    document.getElementById('sXzOta').value = cfg.server.xiaozhi_ota_url || 'https://api.tenclass.net/xiaozhi/ota/';
+    const sb = document.getElementById('serverBadge');
+    sb.textContent = isVps ? '🏠 VPS Self-host' : '☁ xiaozhi.me';
+    sb.className = 'badge ' + (isVps ? 'ok' : 'run');
+  }
+  if (cfg.wake_word) {
+    document.getElementById('wwMode').value = cfg.wake_word.mode || 'custom';
+    document.getElementById('wwCustomFields').style.display =
+      (cfg.wake_word.mode || 'custom') === 'custom' ? 'block' : 'none';
+    document.getElementById('wwCommands').value = cfg.wake_word.commands || 'hi;hey;neh;geh';
+    document.getElementById('wwDisplay').value = cfg.wake_word.display || 'Hi;Hey;Nghé;Nghé';
+    const th = Number(cfg.wake_word.threshold || 20);
+    document.getElementById('wwThresh').value = th;
+    document.getElementById('vWwThresh').textContent = th;
+  }
+
+  // Widgets tab (Weather, Calendar, Progress)
+  if (cfg.weather) {
+    document.getElementById('wEnabled').checked = cfg.weather.enabled;
+    document.getElementById('wNotify').checked = cfg.weather.notify;
+    document.getElementById('wChipTemp').checked = cfg.weather.show_chip_temp;
+    document.getElementById('wCity').value = cfg.weather.city;
+    document.getElementById('wLat').value = cfg.weather.latitude;
+    document.getElementById('wLon').value = cfg.weather.longitude;
+    document.getElementById('wRefresh').value = String(cfg.weather.refresh_min);
+  }
+  if (cfg.calendar) {
+    document.getElementById('cEnabled').checked = cfg.calendar.enabled;
+    document.getElementById('cEv1').value = cfg.calendar.event_1;
+    document.getElementById('cEv2').value = cfg.calendar.event_2;
+    document.getElementById('cEv3').value = cfg.calendar.event_3;
+  }
+  if (cfg.progress) {
+    document.getElementById('prEnabled').checked = cfg.progress.enabled;
+    document.getElementById('prIdleMode').value = cfg.progress.idle_mode;
+    document.getElementById('prLblIdle').value = cfg.progress.label_idle;
+    document.getElementById('prLblConnect').value = cfg.progress.label_connecting;
+    document.getElementById('prLblListen').value = cfg.progress.label_listening;
+    document.getElementById('prLblSpeak').value = cfg.progress.label_speaking;
+  }
+}
+
+function setServerMode(mode) {
+  cfg.server.mode = mode;
+  renderInspector();
+  toast(mode === 'vps'
+    ? 'Đã chọn: 🏠 VPS của tôi (Self-host) — bấm Lưu + Build + Nạp để áp dụng'
+    : 'Đã chọn: ☁ Server xiaozhi.me (Mặc định) — bấm Lưu + Build + Nạp để áp dụng');
+}
+
+function applyWakePreset(cmds, disp) {
+  cfg.wake_word.mode = 'custom';
+  cfg.wake_word.commands = cmds;
+  cfg.wake_word.display = disp;
+  renderInspector();
+}
+
+function applyCityPreset(val) {
+  if (!val) return;
+  const [city, lat, lon] = val.split('|');
+  cfg.weather.city = city;
+  cfg.weather.latitude = lat;
+  cfg.weather.longitude = lon;
+  renderInspector();
+  renderPreview();
+  fetchWeatherPreview();
+}
+
+async function fetchWeatherPreview() {
+  const resEl = document.getElementById('wLiveResult');
+  resEl.textContent = 'Đang lấy thời tiết từ Open-Meteo...';
+  try {
+    const u = `/api/weather?lat=${encodeURIComponent(cfg.weather.latitude)}&lon=${encodeURIComponent(cfg.weather.longitude)}`;
+    const r = await fetch(u);
+    const data = await r.json();
+    if (data.ok) {
+      previewWeather = {
+        temp: data.temperature,
+        humidity: data.humidity,
+        desc: data.description,
+        icon: data.icon,
+      };
+      resEl.textContent = `✓ ${cfg.weather.city}: ${data.icon} ${data.temperature}°C • Ẩm ${data.humidity}% • ${data.description}`;
+      renderPreview();
+      toast(`Đã cập nhật thời tiết thật (${cfg.weather.city}: ${data.temperature}°C)`);
+    } else {
+      resEl.textContent = '✕ Lỗi: ' + (data.error || 'không lấy được dữ liệu');
+    }
+  } catch (e) {
+    resEl.textContent = '✕ Lỗi kết nối: ' + e;
+  }
+}
+
+function renderMiniCalendar() {
+  const now = new Date();
+  const y = now.getFullYear(), m = now.getMonth(), today = now.getDate();
+  document.getElementById('pCalModalTitle').textContent = `📅 Tháng ${m + 1} / ${y}`;
+  const grid = document.getElementById('pCalGrid');
+  grid.innerHTML = '';
+  ['T2','T3','T4','T5','T6','T7','CN'].forEach(d => {
+    const el = document.createElement('div');
+    el.className = 'cal-dow';
+    el.textContent = d;
+    grid.appendChild(el);
+  });
+  const firstDow = (new Date(y, m, 1).getDay() + 6) % 7; // Mon=0
+  const daysInMonth = new Date(y, m + 1, 0).getDate();
+  for (let i = 0; i < firstDow; i++) {
+    const el = document.createElement('div');
+    el.className = 'cal-day muted';
+    el.textContent = '·';
+    grid.appendChild(el);
+  }
+  for (let d = 1; d <= daysInMonth; d++) {
+    const el = document.createElement('div');
+    el.className = 'cal-day' + (d === today ? ' today' : '');
+    el.textContent = String(d);
+    grid.appendChild(el);
+  }
+  const evBox = document.getElementById('pCalEventsBox');
+  const evs = [cfg.calendar.event_1, cfg.calendar.event_2, cfg.calendar.event_3].filter(x => x && x.trim());
+  evBox.innerHTML = evs.length
+    ? evs.map(e => `<div>• ${e}</div>`).join('')
+    : '<div>Chưa có ghi chú lịch trình</div>';
 }
 
 function renderPresetDotsOnly() {
@@ -835,8 +1235,23 @@ function renderPreview() {
   document.getElementById('pVolVal').textContent = previewVol + '%';
   document.getElementById('pSwDark').checked = previewDark;
   document.getElementById('pSwSub').checked = previewShowSub;
-  document.getElementById('pClockMeta').textContent = `📶 atpham  |  ${muted ? '🔇' : '🔊'} ${previewVol}%`;
+  const w = cfg.weather || { enabled: true, show_chip_temp: true, city: 'TP.HCM' };
+  const cal = cfg.calendar || { enabled: true, event_1: '', event_2: '', event_3: '' };
+  const prg = cfg.progress || { enabled: true, idle_mode: 'day', label_idle: 'Tiến trình ngày', label_listening: 'Đang lắng nghe...', label_speaking: 'Đang trả lời...', label_connecting: 'Đang kết nối...' };
+
+  document.getElementById('pClockMeta').textContent = `📶 Xiaomi 15 Ultra  |  ${muted ? '🔇' : '🔊'} ${previewVol}%`;
   document.getElementById('pClockSec').style.display = b.show_clock_seconds ? 'inline' : 'none';
+  document.getElementById('pBtnCal').style.display = cal.enabled ? 'flex' : 'none';
+  document.getElementById('pWeatherCard').style.display = w.enabled ? 'flex' : 'none';
+  document.getElementById('pCalCard').style.display = cal.enabled ? 'flex' : 'none';
+  document.getElementById('pProgressZone').style.display = prg.enabled ? 'flex' : 'none';
+
+  document.getElementById('pWeatherMain').textContent =
+    `${previewWeather.icon} ${previewWeather.temp}°C • ${previewWeather.desc}`;
+  document.getElementById('pWeatherSub').textContent =
+    `${w.city} • Ẩm ${previewWeather.humidity}%${w.show_chip_temp ? ' • Chip 38°C' : ''}`;
+  const ev1 = (cal.event_1 || '').trim();
+  document.getElementById('pCalEvent').textContent = ev1 ? `• ${ev1}` : 'Chạm xem lịch tháng';
 
   // Swatches inside LCD popup
   const swWrap = document.getElementById('pSwatches');
@@ -851,22 +1266,39 @@ function renderPreview() {
 
   // State texts & layout
   let msg = '', role = 'assistant', hintTxt = lb.hint_idle, emoji = glyphOf(ic.boot_avatar);
+  let progPct = 68, progText = prg.label_idle;
+  const now = new Date();
+  const dayPct = Math.round(((now.getHours() * 60 + now.getMinutes()) / 1440) * 100);
+  if (prg.idle_mode === 'battery') progPct = 88;
+  else if (prg.idle_mode === 'humidity') progPct = previewWeather.humidity;
+  else progPct = dayPct;
+
   if (previewState === 'listening') {
     document.getElementById('pStatus').textContent = 'Đang lắng nghe...';
     hintTxt = lb.hint_listening; emoji = '😊';
-    role = 'user'; msg = 'Mấy giờ rồi, hôm nay trời có mưa không?';
+    role = 'user'; msg = 'Hôm nay thời tiết thế nào, lịch họp mấy giờ?';
+    progPct = 100; progText = prg.label_listening;
   } else if (previewState === 'speaking') {
     document.getElementById('pStatus').textContent = 'Đang nói...';
     hintTxt = lb.hint_speaking; emoji = '😄';
-    role = 'assistant'; msg = 'Trời hôm nay nắng nhẹ, rất đẹp để ra ngoài!';
+    role = 'assistant'; msg = `${w.city} hiện ${previewWeather.temp}°C, ${previewWeather.desc.toLowerCase()}!`;
+    progPct = 100; progText = prg.label_speaking;
+  } else if (previewState === 'upgrading') {
+    document.getElementById('pStatus').textContent = 'Đang cập nhật OTA...';
+    hintTxt = 'Đang tải firmware...'; emoji = '⬇';
+    role = 'system'; msg = '64% 185KB/s • Đang tải bản cập nhật firmware';
+    progPct = 64; progText = 'Tiến trình cập nhật';
   } else if (previewState === 'wifi') {
     document.getElementById('pStatus').textContent = 'Chế độ cấu hình Wi-Fi';
     hintTxt = lb.hint_wifi; emoji = '⚙';
     role = 'system'; msg = 'Điểm phát sóng: Xiaozhi-D4DC • http://192.168.4.1';
+    progPct = 50; progText = prg.label_connecting;
   } else {
     updatePreviewClock();
   }
   document.getElementById('pEmoji').textContent = emoji;
+  document.getElementById('pProgressLabel').textContent = progText;
+  document.getElementById('pProgressPct').textContent = progPct + '%';
 
   const hasSub = previewShowSub && msg.length > 0;
   const standby = (previewState === 'idle' && b.enable_standby_clock && !hasSub);
@@ -877,7 +1309,7 @@ function renderPreview() {
   subEl.className = 'subtitle-card ' + role + (hasSub ? ' show' : '');
 
   const xpFill = document.getElementById('pXpFill');
-  xpFill.style.width = (previewState === 'idle' ? '88%' : '100%');
+  xpFill.style.width = progPct + '%';
 
   const frame = document.getElementById('pAvatarFrame');
   const hint = document.getElementById('pAvatarHint');
@@ -887,21 +1319,23 @@ function renderPreview() {
     const sz = b.avatar_standby_size;
     frame.style.width = sz + 'px'; frame.style.height = sz + 'px';
     frame.style.left = ''; frame.style.right = '14px';
-    frame.style.top = Math.round((200 - sz) / 2 - 12) + 'px';
+    frame.style.top = Math.round((185 - sz) / 2 - 12) + 'px';
     hint.textContent = lb.hint_standby;
     hint.style.display = 'block';
-    hint.style.left = ''; hint.style.right = '6px'; hint.style.bottom = '20px'; hint.style.width = '98px';
+    hint.style.left = ''; hint.style.right = '6px'; hint.style.bottom = '16px'; hint.style.width = '98px';
   } else {
     const sz = b.avatar_active_size;
     frame.style.width = sz + 'px'; frame.style.height = sz + 'px';
     frame.style.right = ''; frame.style.left = Math.round((320 - sz) / 2) + 'px';
-    frame.style.top = (hasSub ? 14 : Math.round((200 - sz) / 2 - 14)) + 'px';
+    frame.style.top = (hasSub ? 10 : Math.round((185 - sz) / 2 - 12)) + 'px';
     hint.textContent = hintTxt;
     hint.style.display = hasSub ? 'none' : 'block';
-    hint.style.right = ''; hint.style.left = '12px'; hint.style.bottom = '14px'; hint.style.width = '296px';
+    hint.style.right = ''; hint.style.left = '12px'; hint.style.bottom = '12px'; hint.style.width = '296px';
   }
 
   document.getElementById('pOverlay').classList.toggle('open', previewOverlayOpen);
+  document.getElementById('pCalOverlay').classList.toggle('open', previewCalOpen);
+  if (previewCalOpen) renderMiniCalendar();
 }
 
 function updatePreviewClock() {
@@ -919,17 +1353,25 @@ setInterval(updatePreviewClock, 1000);
 
 function setPreviewState(st) {
   previewState = st;
-  ['simIdle','simListen','simSpeak','simWifi'].forEach(id => document.getElementById(id).classList.remove('active'));
-  const map = { idle:'simIdle', listening:'simListen', speaking:'simSpeak', wifi:'simWifi' };
-  if (map[st]) document.getElementById(map[st]).classList.add('active');
+  ['simIdle','simListen','simSpeak','simUpgrade','simWifi'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.classList.remove('active');
+  });
+  const map = { idle:'simIdle', listening:'simListen', speaking:'simSpeak', upgrading:'simUpgrade', wifi:'simWifi' };
+  if (map[st] && document.getElementById(map[st])) document.getElementById(map[st]).classList.add('active');
   renderPreview();
 }
-function togglePreviewOverlay() { previewOverlayOpen = !previewOverlayOpen; renderPreview(); }
+function togglePreviewOverlay() { previewOverlayOpen = !previewOverlayOpen; if (previewOverlayOpen) previewCalOpen = false; renderPreview(); }
+function togglePreviewCalendar() { previewCalOpen = !previewCalOpen; if (previewCalOpen) previewOverlayOpen = false; renderPreview(); }
 function togglePreviewDark() { previewDark = !previewDark; renderPreview(); }
 
 // Preview LCD touch interactivity (tap anywhere on full-screen stage to talk!)
 document.getElementById('pStage').onclick = () => setPreviewState(previewState === 'idle' ? 'listening' : (previewState === 'listening' ? 'speaking' : 'idle'));
-document.getElementById('pBtnSettings').onclick = (e) => { e.stopPropagation(); previewOverlayOpen = true; renderPreview(); };
+document.getElementById('pCalCard').onclick = (e) => { e.stopPropagation(); previewCalOpen = true; previewOverlayOpen = false; renderPreview(); };
+document.getElementById('pBtnCal').onclick = (e) => { e.stopPropagation(); previewCalOpen = true; previewOverlayOpen = false; renderPreview(); };
+document.getElementById('pCalClose').onclick = () => { previewCalOpen = false; renderPreview(); };
+document.getElementById('pCalOverlay').onclick = () => { previewCalOpen = false; renderPreview(); };
+document.getElementById('pBtnSettings').onclick = (e) => { e.stopPropagation(); previewOverlayOpen = true; previewCalOpen = false; renderPreview(); };
 document.getElementById('pSetClose').onclick = () => { previewOverlayOpen = false; renderPreview(); };
 document.getElementById('pOverlay').onclick = () => { previewOverlayOpen = false; renderPreview(); };
 document.getElementById('pVolSlider').oninput = (e) => { previewVol = Number(e.target.value); if (previewVol > 0) previewLastVol = previewVol; renderPreview(); };
@@ -1058,17 +1500,27 @@ function setJobUi(status, action) {
   document.getElementById('btnStop').disabled = !jobRunning;
 }
 
+function setBuildProgress(pct, stage) {
+  const p = Math.max(0, Math.min(100, Number(pct) || 0));
+  document.getElementById('buildProgressFill').style.width = p + '%';
+  document.getElementById('buildPctText').textContent = p + '%';
+  if (stage) document.getElementById('buildStageText').textContent = stage;
+}
+
 function connectSSE() {
   const es = new EventSource('/api/stream');
   es.onmessage = (e) => {
     const ev = JSON.parse(e.data);
     if (ev.type === 'init') {
       setJobUi(ev.status, ev.action);
+      setBuildProgress(ev.progress || 0, ev.stage || 'Sẵn sàng build & nạp firmware');
       if (ev.lines && ev.lines.length) {
         document.getElementById('terminal').textContent = ev.lines.join('');
       }
     } else if (ev.type === 'status') {
       setJobUi(ev.status, ev.action);
+    } else if (ev.type === 'progress') {
+      setBuildProgress(ev.percent, ev.stage);
     } else if (ev.type === 'log') {
       appendLog(ev.line);
     }

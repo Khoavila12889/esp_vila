@@ -35,7 +35,14 @@ public:
     bool HasWakeWord() const override;
     bool IsWakeWordDetectionEnabled() const override;
     bool IsVoiceProcessingEnabled() const override;
-    bool IsAfeWakeWord() const override { return HasWakeWord(); }
+    bool IsAfeWakeWord() const override {
+        if (wake_detector_ == WakeDetector::kMultiNet) {
+            // Without a hardware AEC playback reference, short MultiNet wake words
+            // self-trigger on the speaker's own TTS audio and abort speaking mid-sentence.
+            return codec_ != nullptr && codec_->input_reference();
+        }
+        return wake_detector_ == WakeDetector::kWakeNet;
+    }
     std::vector<std::string> GetWakeWords() const override;
     size_t GetFeedSize() const override;
 
