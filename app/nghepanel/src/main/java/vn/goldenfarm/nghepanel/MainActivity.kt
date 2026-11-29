@@ -39,25 +39,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // [GF-APK110] Edge-to-edge day du theo chuan Android 15: cua so
-        // tran canh, thanh he thong trong suot, TAT lop phu tuong phan
-        // (contrast scrim) — lop den ma he thong phu len vung cu chi.
-        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false)
-        } else {
-            @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility =
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-        }
-        window.navigationBarColor = Color.TRANSPARENT
-        window.statusBarColor = Color.TRANSPARENT
-        if (Build.VERSION.SDK_INT >= 29) {
-            window.isNavigationBarContrastEnforced = false
-            window.isStatusBarContrastEnforced = false
-        }
+        setupEdgeToEdge()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -83,9 +65,8 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            // [GF-APK19b] Tat can baseline: nut Dan co 2 dong TEXT (emoji +
-            // chu) trong khi tab dung icon + 1 dong chu — LinearLayout mac
-            // dinh can theo baseline nen day nut Dan lech xuong khoi thanh.
+            // Tat can baseline: nut Dan dung 2 dong text, tab dung icon +
+            // 1 dong chu; can baseline se day nut Dan lech xuong khoi thanh.
             setBaselineAligned(false)
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor("#0f2e1d"))
@@ -136,23 +117,7 @@ class MainActivity : Activity() {
         }
         bar.addView(pasteBtn)
         root.addView(bar)
-        // Dem tren cho thanh trang thai, dem duoi cua thanh tab bang
-        // chieu cao vung dieu huong: nen xanh phu toi tan day man hinh,
-        // nut bam nam tren vung cu chi.
-        root.setOnApplyWindowInsetsListener { _, insets ->
-            val topInset: Int
-            val navInset: Int
-            if (Build.VERSION.SDK_INT >= 30) {
-                topInset = insets.getInsets(WindowInsets.Type.statusBars()).top
-                navInset = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
-            } else {
-                @Suppress("DEPRECATION") topInset = insets.systemWindowInsetTop
-                @Suppress("DEPRECATION") navInset = insets.systemWindowInsetBottom
-            }
-            root.setPadding(0, topInset, 0, 0)
-            bar.setPadding(0, 0, 0, navInset)
-            insets
-        }
+        attachInsets(root, bar)
         setContentView(root)
 
         with(web.settings) {
@@ -254,6 +219,46 @@ class MainActivity : Activity() {
             web.loadUrl(PANEL_URL)
         } else {
             web.restoreState(savedInstanceState)
+        }
+    }
+
+    /** Cua so tran canh chuan Android 15: thanh he thong trong suot,
+     *  tat lop phu tuong phan (contrast scrim) o vung dieu huong. */
+    private fun setupEdgeToEdge() {
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        }
+        window.navigationBarColor = Color.TRANSPARENT
+        window.statusBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
+    }
+
+    /** Dem tren = thanh trang thai; dem duoi cua thanh tab = vung dieu
+     *  huong, de nen thanh tab phu toi tan day man hinh. */
+    private fun attachInsets(root: LinearLayout, bar: LinearLayout) {
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val topInset: Int
+            val navInset: Int
+            if (Build.VERSION.SDK_INT >= 30) {
+                topInset = insets.getInsets(WindowInsets.Type.statusBars()).top
+                navInset = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+            } else {
+                @Suppress("DEPRECATION") topInset = insets.systemWindowInsetTop
+                @Suppress("DEPRECATION") navInset = insets.systemWindowInsetBottom
+            }
+            root.setPadding(0, topInset, 0, 0)
+            bar.setPadding(0, 0, 0, navInset)
+            insets
         }
     }
 
