@@ -4,107 +4,152 @@ import android.app.Activity
 import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
-import android.view.KeyEvent
+import android.view.Gravity
 import android.webkit.CookieManager
+import android.webkit.DownloadListener
+import android.webkit.URLUtil
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 
 /**
- * Nghe Panel: vo WebView mo Panel quan tri Xiaozhi tren VPS (qua Tailscale).
- * Giao dien nam o phia server - sua Panel la app tu moi, khong can build lai APK.
- * Tai file audio: bat su kien download -> DownloadManager -> Downloads/NghePanel.
+ * Nghe Panel - vo WebView mong mo Admin Panel cua xiaozhi-esp32-server
+ * qua Tailscale (100.93.33.84:18090). Panel la nguon giao dien duy nhat;
+ * app chi them thanh tab duoi cung de cham nhanh: Cai dat / Thu vien /
+ * Tao MP3 / Trang thai, va tai file bang DownloadManager.
  */
 class MainActivity : Activity() {
 
     private lateinit var web: WebView
+    private var tabViews: List<TextView> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         web = WebView(this)
-        setContentView(web)
+        root.addView(web, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.parseColor("#0f2e1d"))
+        }
+        val labels = listOf("Cài đặt", "Thư viện", "Tạo MP3", "Trạng thái")
+        val urls = listOf(
+            PANEL_URL,
+            PANEL_URL + "library",
+            PANEL_URL + "library?tab=3",
+            PANEL_URL
+        )
+        tabViews = labels.mapIndexed { i, label ->
+            TextView(this).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                textSize = 13.5f
+                gravity = Gravity.CENTER
+                setPadding(2, 26, 2, 26)
+                layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    selectTab(i)
+                    if (web.url != urls[i]) web.loadUrl(urls[i])
+                }
+            }
+        }
+        tabViews.forEach { bar.addView(it) }
+        root.addView(bar)
+        setContentView(root)
 
         with(web.settings) {
             javaScriptEnabled = true
             domStorageEnabled = true
             mediaPlaybackRequiresUserGesture = false
-            cacheMode = WebSettings.LOAD_DEFAULT
+            cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
+            setSupportZoom(false)
             builtInZoomControls = false
-            displayZoomControls = false
         }
         CookieManager.getInstance().setAcceptCookie(true)
 
         web.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
-                val u = req.url
-                if (u.host == PANEL_HOST) return false
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, u))
-                } catch (e: Exception) {
-                    // Khong co ung dung nao mo duoc link nay: bo qua
-                }
+            override fun shouldOverrideUrlLoading(
+                view: WebView, request: WebResourceRequest
+            ): Boolean {
+                val url = request.url
+                if (url.host == PANEL_HOST) return false
+                startActivity(Intent(Intent.ACTION_VIEW, url))
                 return true
             }
 
-            override fun onReceivedError(view: WebView, req: WebResourceRequest, err: WebResourceError) {
-                if (req.isForMainFrame) showErrorPage()
+            override fun onReceivedError(
+                view: WebView, request: WebResourceRequest, error: WebResourceError
+            ) {
+                if (request.isForMainFrame) {
+                    view.loadDataWithBaseURL(
+                        null,
+                        "<html><body style='font-family:sans-serif;padding:24px'>" +
+                            "<h2>Không mở được Panel</h2>" +
+                            "<p>Kiểm tra Tailscale đã bật trên điện thoại chưa, " +
+                            "rồi bấm Thử lại.</p>" +
+                            "<p><a href='" + PANEL_URL + "'>Thử lại</a></p>" +
+                            "</body></html>",
+                        "text/html", "utf-8", null
+                    )
+                }
             }
         }
 
-        web.setDownloadListener { url, _, contentDisposition, mime, _ ->
+        web.setDownloadListener(DownloadListener { url, _, contentDisposition, mimeType, _ ->
             try {
-                val name = guessFileName(url, contentDisposition)
+                val name = fileNameFrom(url, contentDisposition)
                 val req = DownloadManager.Request(Uri.parse(url))
-                req.setMimeType(mime)
-                req.addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url) ?: "")
+                req.setMimeType(mimeType)
+                val cookie = CookieManager.getInstance().getCookie(url)
+                if (cookie != null) req.addRequestHeader("Cookie", cookie)
                 req.setTitle(name)
-                req.setDestinationInExternalPublicDir(
-                    Environment.DIRECTORY_DOWNLOADS, "NghePanel/$name"
-                )
                 req.setNotificationVisibility(
-                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
-                )
-                (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                req.setDestinationInExternalPublicDir(
+                    Environment.DIRECTORY_DOWNLOADS, "NghePanel/$name")
+                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                dm.enqueue(req)
                 Toast.makeText(this, "Đang tải: $name", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
-                Toast.makeText(this, "Lỗi tải file: ${e.message}", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Lỗi tải: ${e.message}", Toast.LENGTH_LONG).show()
             }
-        }
+        })
 
         if (savedInstanceState == null) {
+            selectTab(0)
             web.loadUrl(PANEL_URL)
         } else {
             web.restoreState(savedInstanceState)
         }
     }
 
-    private fun guessFileName(url: String, contentDisposition: String?): String {
+    private fun selectTab(active: Int) {
+        tabViews.forEachIndexed { i, tv ->
+            tv.setBackgroundColor(
+                if (i == active) Color.parseColor("#1d5c38") else Color.TRANSPARENT)
+            tv.alpha = if (i == active) 1f else 0.72f
+        }
+    }
+
+    private fun fileNameFrom(url: String, contentDisposition: String?): String {
         if (!contentDisposition.isNullOrBlank()) {
             val m = Regex("""filename="([^"]+)"""").find(contentDisposition)
             if (m != null) return m.groupValues[1]
         }
-        val last = Uri.parse(url).lastPathSegment
-        return if (!last.isNullOrBlank() && last.contains(".")) last else "audio.ogg"
-    }
-
-    private fun showErrorPage() {
-        val html = """
-            <html><head><meta charset='utf-8'>
-            <meta name='viewport' content='width=device-width,initial-scale=1'>
-            <style>body{font-family:sans-serif;background:#0f1420;color:#e8ecf3;padding:24px;text-align:center}
-            a{display:inline-block;margin-top:18px;background:#2b6cb0;color:#fff;padding:14px 26px;
-            border-radius:8px;text-decoration:none;font-size:17px}</style></head>
-            <body><h2>Không kết nối được tới Panel</h2>
-            <p>Kiểm tra Tailscale trên điện thoại đã bật chưa,<br>rồi bấm thử lại.</p>
-            <a href='$PANEL_URL'>Thử lại</a></body></html>
-        """.trimIndent()
-        web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+        val guess = URLUtil.guessFileName(url, contentDisposition, null)
+        return if (!guess.isNullOrBlank()) guess else "audio.ogg"
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -112,12 +157,9 @@ class MainActivity : Activity() {
         web.saveState(outState)
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BACK && web.canGoBack()) {
-            web.goBack()
-            return true
-        }
-        return super.onKeyDown(keyCode, event)
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (web.canGoBack()) web.goBack() else super.onBackPressed()
     }
 
     companion object {

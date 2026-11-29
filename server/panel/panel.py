@@ -1244,6 +1244,7 @@ def render_library():
                  "<span id='mp3status'></span></p>"
                  "<div id='mp3list'></div></div>")
     parts.append(LIB_JS)
+    parts.append("<script>try{var t=new URLSearchParams(location.search).get('tab');if(t!==null)showLibTab(parseInt(t));}catch(e){}</script>")
     return page("Thư viện — Xiaozhi Panel", "".join(parts))
 
 def page(title, body):
