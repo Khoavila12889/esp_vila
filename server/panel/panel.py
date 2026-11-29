@@ -1150,9 +1150,16 @@ function pollMp3(btn, job){
   var st = document.getElementById('mp3status');
   fetch('/library/mp3/status?job='+encodeURIComponent(job)).then(function(r){ return r.json(); }).then(function(j){
     if(j.state === 'running'){ st.textContent = 'Đang tạo... '+j.done+'/'+j.total+' đoạn'; setTimeout(function(){ pollMp3(btn, job); }, 1500); }
-    else if(j.state === 'done'){ st.innerHTML = 'Xong! <a href="/library/mp3/file?name='+encodeURIComponent(j.file)+'">\u2b07 Tải MP3: '+j.file+'</a>'; btn.disabled = false; loadMp3List(); }
+    else if(j.state === 'done'){ st.innerHTML = 'Xong! <a href="/library/mp3/file?name='+encodeURIComponent(j.file)+'">\u2b07 Tải MP3: '+j.file+'</a> <a href="javascript:void(0)" data-file="'+j.file+'" onclick="playMp3(this)">\u25b6 Nghe thử</a>'; btn.disabled = false; loadMp3List(); }
     else { st.textContent = 'Lỗi: '+(j.error||j.state); btn.disabled = false; }
   }).catch(function(e){ st.textContent = 'Lỗi: '+e; btn.disabled = false; });
+}
+function playMp3(el){
+  var name = el.dataset.name || el.dataset.file;
+  var p = document.getElementById('mp3player');
+  p.src = '/library/mp3/file?inline=1&name='+encodeURIComponent(name);
+  p.style.display = 'block';
+  p.play();
 }
 function loadMp3List(){
   fetch('/library/mp3/list').then(function(r){ return r.json(); }).then(function(j){
@@ -1160,7 +1167,7 @@ function loadMp3List(){
     if(j.files && j.files.length){
       h = '<h3>Đã tạo</h3>';
       j.files.forEach(function(f){
-        h += '<div class="audiorow"><span>'+f.name+' <span class="meta">('+f.size_kb+' KB)</span></span><span><a class="dlbtn" href="/library/mp3/file?name='+encodeURIComponent(f.name)+'">\u2b07 Tải</a> <button type="button" class="dlbtn" data-name="'+f.name+'" onclick="delMp3(this)">Xoá</button></span></div>';
+        h += '<div class="audiorow"><span>'+f.name+' <span class="meta">('+f.size_kb+' KB)</span></span><span><button type="button" class="dlbtn" data-name="'+f.name+'" onclick="playMp3(this)">\u25b6 Nghe</button> <a class="dlbtn" href="/library/mp3/file?name='+encodeURIComponent(f.name)+'">\u2b07 Tải</a> <button type="button" class="dlbtn" data-name="'+f.name+'" onclick="delMp3(this)">Xoá</button></span></div>';
       });
     }
     document.getElementById('mp3list').innerHTML = h;
@@ -1248,6 +1255,7 @@ def render_library():
                  "placeholder='Dán văn bản cần đọc...'></textarea></p>"
                  "<p><button type='button' class='abtn' onclick='startMp3(this)'>\U0001f399 Chuyển thành MP3</button> "
                  "<span id='mp3status'></span></p>"
+                 "<audio id='mp3player' controls preload='none' style='display:none;width:100%;margin:6px 0'></audio>"
                  "<div id='mp3list'></div></div>")
     parts.append(LIB_JS)
     parts.append("<script>try{var t=new URLSearchParams(location.search).get('tab');if(t!==null)showLibTab(parseInt(t));}catch(e){}</script>")
@@ -1660,6 +1668,9 @@ class Handler(BaseHTTPRequestHandler):
             fp = os.path.join(MP3_DIR, name)
             if not name.endswith(".mp3") or not os.path.exists(fp):
                 self.send_json({"error": "not found"}, status=404)
+                return
+            if qs.get("inline", [""])[0] == "1":
+                self.send_audio_file(fp, "mp3", False, 0)
                 return
             with open(fp, "rb") as f:
                 data = f.read()
