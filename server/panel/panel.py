@@ -46,6 +46,30 @@ DEFAULT_TTS_LANGUAGE = "Tiếng Việt"
 SAVE_LOCK = threading.Lock()
 SESSIONS = {}  # token -> expiry epoch
 
+SESSION_FILE = os.path.join(APP_DIR, "sessions.json")
+
+
+def _save_sessions():
+    try:
+        now = time.time()
+        live = {t: e for t, e in SESSIONS.items() if e > now}
+        tmp = SESSION_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(live, f)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, SESSION_FILE)
+    except Exception:
+        pass
+
+
+try:
+    with open(SESSION_FILE, "r", encoding="utf-8") as f:
+        _loaded = json.load(f)
+    _now = time.time()
+    SESSIONS.update({t: e for t, e in _loaded.items() if float(e) > _now})
+except Exception:
+    pass
+
 ASR_MODEL_OPTIONS = ["whisper-large-v3", "whisper-large-v3-turbo"]
 LLM_MODEL_OPTIONS = [
     "gemini-3.5-flash-lite",
@@ -1428,6 +1452,7 @@ class Handler(BaseHTTPRequestHandler):
                 part = part.strip()
                 if part.startswith("panel_session="):
                     SESSIONS.pop(part.split("=", 1)[1], None)
+                    _save_sessions()
             self.redirect("/login", {"Set-Cookie": "panel_session=; Path=/; Max-Age=0"})
             return
         if path == "/":
@@ -1507,6 +1532,7 @@ class Handler(BaseHTTPRequestHandler):
             if check_password(form.get("password", "")):
                 token = secrets.token_urlsafe(32)
                 SESSIONS[token] = time.time() + 12 * 3600
+                _save_sessions()
                 oplog("LOGIN ok")
                 self.redirect("/", {"Set-Cookie": "panel_session=%s; Path=/; HttpOnly; SameSite=Lax" % token})
             else:
