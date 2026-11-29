@@ -20,6 +20,7 @@ import re
 import struct
 import threading
 import subprocess
+import unicodedata
 import urllib.request
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -741,7 +742,7 @@ form:has(.preset-radio[value="chirp"]:checked) .custom-asr-fields{display:none}
 .audiorow .ainfo{font-size:14px;margin-bottom:6px}
 .audiorow audio{width:100%;height:40px}
 .dlbtn{display:inline-block;margin-top:6px;background:#14532d;color:#d1fae5;border-radius:8px;padding:9px 14px;font-size:14px;text-decoration:none}
-.libtabs{position:sticky;top:0;z-index:5;display:flex;gap:6px;background:#0f1420;padding:8px 0}
+.libtabs{position:sticky;top:0;z-index:5;display:flex;gap:6px;background:#0f1420;padding:8px 0;flex-wrap:wrap}
 .libtabs button{flex:1;background:#171e2e;color:#aebbd2;border:1px solid #26314a;border-radius:8px;padding:12px 4px;font-size:15px;cursor:pointer}
 .libtabs button.on{background:#2b6cb0;color:#fff;border-color:#2b6cb0}
 @media (max-width:768px){
@@ -948,6 +949,74 @@ def ogg_duration_s(path):
         return None
 
 
+MP3_DIR = os.path.join(APP_DIR, "mp3")
+MP3_JOBS = {}
+MP3_LOCK = threading.Lock()
+
+
+def _mp3_run(job_id, title, content):
+    def upd(**kw):
+        with MP3_LOCK:
+            MP3_JOBS.setdefault(job_id, {}).update(kw)
+    try:
+        name, blk = lib_tts_block()
+        if blk.get("type") != "openai":
+            upd(state="error", error="Provider %s (type %s) chua ho tro tao MP3 tu Panel" % (name, blk.get("type")))
+            return
+        chunks = lib_chunks(content)
+        upd(state="running", done=0, total=len(chunks), error="")
+        os.makedirs(MP3_DIR, exist_ok=True)
+        work = os.path.join(MP3_DIR, ".work-" + job_id)
+        os.makedirs(work, exist_ok=True)
+        names = []
+        for i, text in enumerate(chunks):
+            payload = {"model": blk.get("model"), "input": text,
+                       "voice": blk.get("voice"), "response_format": "mp3"}
+            try:
+                payload["speed"] = float(blk.get("speed", 1))
+            except Exception:
+                pass
+            req = urllib.request.Request(
+                blk.get("api_url"), data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json",
+                         "Authorization": "Bearer %s" % blk.get("api_key", "")})
+            with urllib.request.urlopen(req, timeout=90) as r:
+                audio = r.read()
+            fn = "part-%03d.mp3" % i
+            with open(os.path.join(work, fn), "wb") as f:
+                f.write(audio)
+            names.append(fn)
+            upd(done=i + 1)
+        slug = re.sub(r"[^a-zA-Z0-9]+", "-",
+                      unicodedata.normalize("NFKD", title or "audio")
+                      .encode("ascii", "ignore").decode("ascii")).strip("-").lower() or "audio"
+        out_name = "%s-%s.mp3" % (slug, time.strftime("%Y%m%d-%H%M%S"))
+        with open(os.path.join(work, "list.txt"), "w", encoding="utf-8") as f:
+            f.write("".join("file '%s'\n" % n for n in names))
+        rc, _, err = run_cmd(["docker", "exec", CONTAINER, "mkdir", "-p", "/tmp/mp3work"], timeout=60)
+        if rc != 0:
+            raise RuntimeError("mkdir: %s" % (err or "")[:200])
+        rc, _, err = run_cmd(["docker", "cp", work + "/.", "%s:/tmp/mp3work/" % CONTAINER], timeout=120)
+        if rc != 0:
+            raise RuntimeError("docker cp: %s" % (err or "")[:200])
+        rc, _, err = run_cmd(["docker", "exec", CONTAINER, "ffmpeg", "-nostdin", "-y", "-v", "error",
+                              "-f", "concat", "-safe", "0", "-i", "/tmp/mp3work/list.txt",
+                              "-c:a", "libmp3lame", "-b:a", "64k", "/tmp/mp3work/out.mp3"], timeout=600)
+        if rc != 0:
+            raise RuntimeError("ffmpeg: %s" % (err or "")[:200])
+        rc, _, err = run_cmd(["docker", "cp", "%s:/tmp/mp3work/out.mp3" % CONTAINER,
+                              os.path.join(MP3_DIR, out_name)], timeout=120)
+        if rc != 0:
+            raise RuntimeError("docker cp out: %s" % (err or "")[:200])
+        run_cmd(["docker", "exec", CONTAINER, "rm", "-rf", "/tmp/mp3work"], timeout=60)
+        shutil.rmtree(work, ignore_errors=True)
+        upd(state="done", file=out_name)
+        oplog("LIBRARY mp3 done: %s (%d doan)" % (out_name, len(chunks)))
+    except Exception as e:
+        upd(state="error", error=str(e))
+        oplog("LIBRARY mp3 error %s: %s" % (job_id, e))
+
+
 def lib_audio_info(item):
     files = lib_audio_files(item)
     chunks = [{"chunk": idx, "ext": ext,
@@ -977,7 +1046,10 @@ def _render_run(item_id):
         chunks = lib_chunks(item.get("content", ""))
         rel = "library_audio/%s/%s" % (item_id, lib_cache_key(item))
         d = os.path.join(os.path.dirname(CONFIG_PATH), rel)
-        os.makedirs(d, exist_ok=True)
+        crel_dir = "%s/%s" % (CONTAINER_DATA, rel)
+        rc, _, err = run_cmd(["docker", "exec", CONTAINER, "mkdir", "-p", crel_dir], timeout=60)
+        if rc != 0:
+            raise RuntimeError("mkdir cache: %s" % (err or "")[:200])
         upd(state="running", done=0, total=len(chunks), error="")
         for i, text in enumerate(chunks):
             ogg = os.path.join(d, "chunk-%03d.ogg" % i)
@@ -997,15 +1069,20 @@ def _render_run(item_id):
             with urllib.request.urlopen(req, timeout=90) as r:
                 audio = r.read()
             tmpn = "chunk-%03d.tmp.mp3" % i
-            with open(os.path.join(d, tmpn), "wb") as f:
+            tmp_local = "/tmp/panel-render-%s-%03d.mp3" % (item_id, i)
+            with open(tmp_local, "wb") as f:
                 f.write(audio)
+            rc, _, err = run_cmd(["docker", "cp", tmp_local, "%s:%s/%s" % (CONTAINER, crel_dir, tmpn)], timeout=60)
+            if rc != 0:
+                raise RuntimeError("docker cp: %s" % (err or "")[:200])
             crel = "%s/%s" % (CONTAINER_DATA, rel)
             run_cmd(["docker", "exec", CONTAINER, "ffmpeg", "-nostdin", "-y", "-i",
                      "%s/%s" % (crel, tmpn), "-vn", "-c:a", "libopus", "-b:a", "24k",
                      "-ar", "16000", "-ac", "1", "%s/chunk-%03d.ogg" % (crel, i)], timeout=120)
             if not (os.path.exists(ogg) and os.path.getsize(ogg) > 1024):
                 raise RuntimeError("nen opus loi o doan %d" % (i + 1))
-            os.remove(os.path.join(d, tmpn))
+            os.remove(tmp_local)
+            run_cmd(["docker", "exec", CONTAINER, "rm", "-f", "%s/%s" % (crel_dir, tmpn)], timeout=60)
             upd(done=i + 1)
         upd(state="done")
         oplog("LIBRARY render done: %s (%d doan)" % (item.get("title"), len(chunks)))
@@ -1026,10 +1103,11 @@ def start_render(item_id):
 LIB_JS = """
 <script>
 function showLibTab(n){
-  for(var i=0;i<3;i++){
+  for(var i=0;i<4;i++){
     document.getElementById('libtab'+i).style.display = (i===n)?'block':'none';
     document.getElementById('libbtn'+i).className = (i===n)?'on':'';
   }
+  if(n===3 && typeof loadMp3List === 'function') loadMp3List();
 }
 function fmtDur(s){ if(s===null||s===undefined) return ''; var m=Math.floor(s/60), r=Math.round(s%60); return ' \u00b7 '+(m>0?(m+' ph\u00fat '):'')+r+' gi\u00e2y'; }
 function toggleAudio(btn, id){
@@ -1042,17 +1120,50 @@ function toggleAudio(btn, id){
     box.dataset.loaded = '1';
     if(j.error){ box.innerHTML = '<p class="small">L\u1ed7i: '+j.error+'</p>'; return; }
     var h = '<p class="small">Gi\u1ecdng: '+j.voice+' \u00b7 \u0110\u00e3 c\u00f3 '+j.have+'/'+j.total_chunks+' \u0111o\u1ea1n</p>';
-    j.chunks.forEach(function(c){
-      var url = '/library/audio/file?item='+id+'&chunk='+c.chunk;
-      h += '<div class="audiorow"><div class="ainfo">\u0110o\u1ea1n '+(c.chunk+1)+' \u00b7 '+c.size_kb+' KB'+fmtDur(c.duration_s)+'</div>'
-         + '<audio controls preload="none" src="'+url+'"></audio>'
-         + '<a class="dlbtn" href="'+url+'&dl=1">\u2b07 T\u1ea3i \u0111o\u1ea1n '+(c.chunk+1)+'</a></div>';
-    });
     if(j.have < j.total_chunks){
       h += '<p><button class="abtn" data-item="'+id+'" onclick="startRender(this)">🎙 Tạo audio trước ('+j.have+'/'+j.total_chunks+' đoạn)</button></p>';
     }
     box.innerHTML = h;
   }).catch(function(e){ box.innerHTML = '<p class="small">L\u1ed7i t\u1ea3i: '+e+'</p>'; });
+}
+function startMp3(btn){
+  var title = document.getElementById('mp3title').value.trim();
+  var text = document.getElementById('mp3text').value.trim();
+  var st = document.getElementById('mp3status');
+  if(text.length < 20){ st.textContent = 'Nội dung quá ngắn.'; return; }
+  btn.disabled = true; st.textContent = 'Đang tạo...';
+  fetch('/library/mp3', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:'title='+encodeURIComponent(title)+'&content='+encodeURIComponent(text)})
+    .then(function(r){ return r.json(); })
+    .then(function(j){
+      if(!j.ok){ st.textContent = 'Lỗi: '+(j.error||'?'); btn.disabled = false; return; }
+      pollMp3(btn, j.job);
+    })
+    .catch(function(e){ st.textContent = 'Lỗi: '+e; btn.disabled = false; });
+}
+function pollMp3(btn, job){
+  var st = document.getElementById('mp3status');
+  fetch('/library/mp3/status?job='+encodeURIComponent(job)).then(function(r){ return r.json(); }).then(function(j){
+    if(j.state === 'running'){ st.textContent = 'Đang tạo... '+j.done+'/'+j.total+' đoạn'; setTimeout(function(){ pollMp3(btn, job); }, 1500); }
+    else if(j.state === 'done'){ st.innerHTML = 'Xong! <a href="/library/mp3/file?name='+encodeURIComponent(j.file)+'">\u2b07 Tải MP3: '+j.file+'</a>'; btn.disabled = false; loadMp3List(); }
+    else { st.textContent = 'Lỗi: '+(j.error||j.state); btn.disabled = false; }
+  }).catch(function(e){ st.textContent = 'Lỗi: '+e; btn.disabled = false; });
+}
+function loadMp3List(){
+  fetch('/library/mp3/list').then(function(r){ return r.json(); }).then(function(j){
+    var h = '';
+    if(j.files && j.files.length){
+      h = '<h3>Đã tạo</h3>';
+      j.files.forEach(function(f){
+        h += '<div class="audiorow"><span>'+f.name+' <span class="meta">('+f.size_kb+' KB)</span></span><span><a class="dlbtn" href="/library/mp3/file?name='+encodeURIComponent(f.name)+'">\u2b07 Tải</a> <button type="button" class="dlbtn" data-name="'+f.name+'" onclick="delMp3(this)">Xoá</button></span></div>';
+      });
+    }
+    document.getElementById('mp3list').innerHTML = h;
+  }).catch(function(e){});
+}
+function delMp3(btn){
+  var name = btn.dataset.name;
+  if(!confirm('Xoá file MP3 này?')) return;
+  fetch('/library/mp3/delete', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:'name='+encodeURIComponent(name)}).then(function(){ loadMp3List(); });
 }
 function startRender(btn){ var id = btn.dataset.item;
   btn.disabled = true; btn.textContent = '\u0110ang t\u1ea1o audio\u2026';
@@ -1082,7 +1193,7 @@ def render_library():
     parts.append("<div class='libtabs'>"
                  "<button id='libbtn0' class='on' onclick='showLibTab(0)'>Danh sách</button>"
                  "<button id='libbtn1' onclick='showLibTab(1)'>Thêm truyện/thơ</button>"
-                 "<button id='libbtn2' onclick='showLibTab(2)'>Thêm URL</button></div>")
+                 "<button id='libbtn2' onclick='showLibTab(2)'>Thêm URL</button><button id='libbtn3' onclick='showLibTab(3)'>Tạo MP3</button></div>")
     parts.append("<div id='libtab0'>")
     if items:
         parts.append("<h2>Đang có %d mẫu</h2>" % len(items))
@@ -1121,6 +1232,17 @@ def render_library():
         "<p>Tiêu đề (để trống = lấy tiêu đề trang): <input name='title' size='40'> Loại: "
         "<select name='type'>%s</select></p>"
         "<p><button type='submit'>Tải về và thêm</button></p></form></div>" % options)
+    parts.append("<div id='libtab3' style='display:none'>"
+                 "<h2>Tạo file MP3 từ văn bản</h2>"
+                 "<p>Dán văn bản bất kỳ — hệ thống chuyển thành <b>một file MP3 duy nhất</b> "
+                 "bằng giọng đang chọn, chạy ngầm, xong sẽ hiện link tải.</p>"
+                 "<p>Tiêu đề (tên file): <input type='text' id='mp3title' size='40' "
+                 "placeholder='vd: Thong bao hop phu huynh'></p>"
+                 "<p><textarea id='mp3text' rows='10' style='width:98%' "
+                 "placeholder='Dán văn bản cần đọc...'></textarea></p>"
+                 "<p><button type='button' class='abtn' onclick='startMp3(this)'>\U0001f399 Chuyển thành MP3</button> "
+                 "<span id='mp3status'></span></p>"
+                 "<div id='mp3list'></div></div>")
     parts.append(LIB_JS)
     return page("Thư viện — Xiaozhi Panel", "".join(parts))
 
@@ -1508,6 +1630,42 @@ class Handler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 pass
             return
+        if path == "/library/mp3/status":
+            qs = parse_qs(urlparse(self.path).query)
+            with MP3_LOCK:
+                job = dict(MP3_JOBS.get(qs.get("job", [""])[0], {}))
+            self.send_json(job if job else {"state": "unknown"})
+            return
+        if path == "/library/mp3/list":
+            files = []
+            try:
+                for fn in sorted(os.listdir(MP3_DIR), reverse=True):
+                    if fn.endswith(".mp3"):
+                        fp = os.path.join(MP3_DIR, fn)
+                        files.append({"name": fn, "size_kb": round(os.path.getsize(fp) / 1024)})
+            except Exception:
+                pass
+            self.send_json({"files": files})
+            return
+        if path == "/library/mp3/file":
+            qs = parse_qs(urlparse(self.path).query)
+            name = os.path.basename(qs.get("name", [""])[0])
+            fp = os.path.join(MP3_DIR, name)
+            if not name.endswith(".mp3") or not os.path.exists(fp):
+                self.send_json({"error": "not found"}, status=404)
+                return
+            with open(fp, "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Disposition", "attachment; filename=\"%s\"" % name)
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
         if path == "/library/render/status":
             qs = parse_qs(urlparse(self.path).query)
             iid = qs.get("item", [""])[0]
@@ -1623,6 +1781,29 @@ class Handler(BaseHTTPRequestHandler):
             self.redirect("/library")
             return
 
+        if path == "/library/mp3":
+            form = self.read_form()
+            content = form.get("content", "").strip()
+            title = form.get("title", "").strip()
+            if len(content) < 20:
+                self.send_json({"ok": False, "error": "Noi dung qua ngan (toi thieu 20 ky tu)."})
+                return
+            job_id = "mp3-" + secrets.token_hex(4)
+            with MP3_LOCK:
+                MP3_JOBS[job_id] = {"state": "running", "done": 0, "total": 0, "file": "", "error": ""}
+            threading.Thread(target=_mp3_run, args=(job_id, title, content), daemon=True).start()
+            oplog("LIBRARY mp3 start: %s (%d ky tu)" % (title or job_id, len(content)))
+            self.send_json({"ok": True, "job": job_id})
+            return
+        if path == "/library/mp3/delete":
+            form = self.read_form()
+            name = os.path.basename(form.get("name", ""))
+            fp = os.path.join(MP3_DIR, name)
+            if name.endswith(".mp3") and os.path.exists(fp):
+                os.unlink(fp)
+                oplog("LIBRARY mp3 delete: %s" % name)
+            self.send_json({"ok": True})
+            return
         if path == "/library/render":
             form = self.read_form()
             iid = form.get("item", "")
