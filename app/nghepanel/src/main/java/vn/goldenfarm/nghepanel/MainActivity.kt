@@ -29,12 +29,22 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private lateinit var web: WebView
+    private lateinit var progressBar: android.widget.ProgressBar
     private var tabViews: List<TextView> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        progressBar = android.widget.ProgressBar(
+            this, null, android.R.attr.progressBarStyleHorizontal
+        ).apply {
+            max = 100
+            visibility = android.view.View.GONE
+            progressDrawable?.setTint(Color.parseColor("#22c55e"))
+        }
+        root.addView(progressBar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(3)))
         web = WebView(this)
         root.addView(web, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -122,6 +132,13 @@ class MainActivity : Activity() {
         }
 
         web.webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                progressBar.progress = newProgress
+                progressBar.visibility =
+                    if (newProgress in 1..99) android.view.View.VISIBLE
+                    else android.view.View.GONE
+            }
+
             override fun onJsConfirm(
                 view: WebView, url: String, message: String,
                 result: android.webkit.JsResult

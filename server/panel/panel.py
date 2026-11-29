@@ -573,6 +573,8 @@ def build_edits(form, data):
         if not isinstance(blk, dict):
             continue
         voice = form.get("voice_" + name, "").strip()
+        if not voice:
+            voice = form.get("voice_sel_" + name, "").strip()
         if voice:
             add(("TTS", name, "voice"), voice)
         language = form.get("language_" + name, "").strip()
@@ -811,6 +813,11 @@ input:not([type=radio]):not([type=checkbox]){
   padding:11px 12px;width:100%;box-sizing:border-box;font-size:15px;max-width:100%}
 select,textarea{max-width:100%}
 img,video,iframe{max-width:100%}
+
+/* [GF-UI4] Muot thao tac: bo chop khi cham, chuyen mau nhe */
+*{-webkit-tap-highlight-color:transparent}
+.libtabs button,.abtn,.dlbtn,.btn{transition:background-color .15s ease,color .15s ease,border-color .15s ease}
+html{scroll-behavior:smooth}
 """
 
 
@@ -1012,12 +1019,19 @@ MP3_JOBS = {}
 MP3_LOCK = threading.Lock()
 
 
-def _mp3_run(job_id, title, content):
+def _mp3_run(job_id, title, content, provider="", voice=""):
     def upd(**kw):
         with MP3_LOCK:
             MP3_JOBS.setdefault(job_id, {}).update(kw)
     try:
         name, blk = lib_tts_block()
+        if provider:
+            _, cfg = read_config()
+            pb = (cfg.get("TTS", {}) or {}).get(provider)
+            if isinstance(pb, dict) and pb.get("type") == "openai":
+                name, blk = provider, dict(pb)
+                if voice:
+                    blk["voice"] = voice
         if blk.get("type") != "openai":
             upd(state="error", error="Provider %s (type %s) chua ho tro tao MP3 tu Panel" % (name, blk.get("type")))
             return
@@ -1166,6 +1180,7 @@ function showLibTab(n){
     document.getElementById('libbtn'+i).className = (i===n)?'on':'';
   }
   if(n===3 && typeof loadMp3List === 'function') loadMp3List();
+  if(n===3 && typeof mp3InitVoices === 'function') mp3InitVoices();
 }
 function fmtDur(s){ if(s===null||s===undefined) return ''; var m=Math.floor(s/60), r=Math.round(s%60); return ' \u00b7 '+(m>0?(m+' ph\u00fat '):'')+r+' gi\u00e2y'; }
 function toggleAudio(btn, id){
@@ -1184,13 +1199,42 @@ function toggleAudio(btn, id){
     box.innerHTML = h;
   }).catch(function(e){ box.innerHTML = '<p class="small">L\u1ed7i t\u1ea3i: '+e+'</p>'; });
 }
+var mp3VoicesReady = false;
+function mp3InitVoices(){
+  if(mp3VoicesReady || typeof MP3_PROVIDERS === 'undefined') return;
+  var ps = document.getElementById('mp3provider');
+  if(!ps) return;
+  MP3_PROVIDERS.forEach(function(p){
+    var o = document.createElement('option'); o.value = p.name; o.textContent = p.name;
+    if(p.name === MP3_SELECTED) o.selected = true;
+    ps.appendChild(o);
+  });
+  mp3VoicesReady = true;
+  mp3FillVoices();
+}
+function mp3FillVoices(){
+  var ps = document.getElementById('mp3provider');
+  var vs = document.getElementById('mp3voice');
+  if(!ps || !vs || typeof MP3_PROVIDERS === 'undefined') return;
+  var p = null;
+  MP3_PROVIDERS.forEach(function(x){ if(x.name === ps.value) p = x; });
+  vs.innerHTML = '';
+  if(!p) return;
+  var list = p.voices.slice();
+  if(p.cur && list.indexOf(p.cur) < 0) list.unshift(p.cur);
+  list.forEach(function(v){
+    var o = document.createElement('option'); o.value = v; o.textContent = v;
+    if(v === p.cur) o.selected = true;
+    vs.appendChild(o);
+  });
+}
 function startMp3(btn){
   var title = document.getElementById('mp3title').value.trim();
   var text = document.getElementById('mp3text').value.trim();
   var st = document.getElementById('mp3status');
   if(text.length < 20){ st.textContent = 'Nội dung quá ngắn.'; return; }
   btn.disabled = true; st.textContent = 'Đang tạo...';
-  fetch('/library/mp3', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:'title='+encodeURIComponent(title)+'&content='+encodeURIComponent(text)})
+  fetch('/library/mp3', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:'title='+encodeURIComponent(title)+'&content='+encodeURIComponent(text)+'&provider='+encodeURIComponent(document.getElementById('mp3provider').value)+'&voice='+encodeURIComponent(document.getElementById('mp3voice').value)})
     .then(function(r){ return r.json(); })
     .then(function(j){
       if(!j.ok){ st.textContent = 'Lỗi: '+(j.error||'?'); btn.disabled = false; return; }
@@ -1202,7 +1246,7 @@ function pollMp3(btn, job){
   var st = document.getElementById('mp3status');
   fetch('/library/mp3/status?job='+encodeURIComponent(job)).then(function(r){ return r.json(); }).then(function(j){
     if(j.state === 'running'){ st.textContent = 'Đang tạo... '+j.done+'/'+j.total+' đoạn'; setTimeout(function(){ pollMp3(btn, job); }, 1500); }
-    else if(j.state === 'done'){ st.innerHTML = '<span class="mp3done">Xong!<span class="fname">'+j.file+'</span><span class="acts"><button type="button" class="dlbtn blue" data-file="'+j.file+'" onclick="playMp3(this)">\u25b6 Nghe thử</button><a class="dlbtn" href="/library/mp3/file?name='+encodeURIComponent(j.file)+'">\u2b07 Tải về</a></span></span>'; btn.disabled = false; loadMp3List(); }
+    else if(j.state === 'done'){ st.innerHTML = '<span class="mp3done">Xong!<span class="fname">'+j.file+'</span><span class="acts"><button type="button" class="dlbtn blue" data-file="'+j.file+'" onclick="playMp3(this)">\u25b6 Nghe thử</button><a class="dlbtn" href="/library/mp3/file?name='+encodeURIComponent(j.file)+'">\u2b07 Tải về</a></span></span>'; btn.disabled = false; var pp = document.getElementById('mp3player'); if(pp){ pp.src = '/library/mp3/file?inline=1&name='+encodeURIComponent(j.file); pp.load(); } loadMp3List(); }
     else { st.textContent = 'Lỗi: '+(j.error||j.state); btn.disabled = false; }
   }).catch(function(e){ st.textContent = 'Lỗi: '+e; btn.disabled = false; });
 }
@@ -1319,10 +1363,21 @@ def render_library():
                  "placeholder='vd: Thong bao hop phu huynh'></p>"
                  "<p><textarea id='mp3text' rows='10' style='width:98%' "
                  "placeholder='Dán văn bản cần đọc...'></textarea></p>"
+                 "<p>Nhà cung cấp giọng: <select id='mp3provider' onchange='mp3FillVoices()'></select></p>"
+                 "<p>Giọng đọc: <select id='mp3voice'></select></p>"
                  "<p><button type='button' class='abtn' onclick='startMp3(this)'>\U0001f399 Chuyển thành MP3</button> "
                  "<span id='mp3status'></span></p>"
                  "<audio id='mp3player' controls preload='none' style='display:none;width:100%;margin:6px 0'></audio>"
                  "<div id='mp3list'></div></div>")
+    _, cfg = read_config()
+    provs = []
+    for nm, b in (cfg.get("TTS", {}) or {}).items():
+        if isinstance(b, dict) and b.get("type") == "openai":
+            provs.append({"name": nm, "cur": b.get("voice", ""),
+                          "voices": TTS_VOICE_SUGGESTIONS.get(nm, [])})
+    sel_tts = (cfg.get("selected_module", {}) or {}).get("TTS", "")
+    parts.append("<script>var MP3_PROVIDERS=%s;var MP3_SELECTED=%s;</script>"
+                 % (json.dumps(provs, ensure_ascii=False), json.dumps(sel_tts)))
     parts.append(LIB_JS)
     parts.append("<script>try{var t=new URLSearchParams(location.search).get('tab');if(t!==null)showLibTab(parseInt(t));}catch(e){}</script>")
     return page("Thư viện — Xiaozhi Panel", "".join(parts))
@@ -1504,9 +1559,9 @@ def render_main(data, banner=""):
         parts.append("<fieldset><legend><label style='display:inline'><input type='radio' name='tts_provider' value='%s'%s> %s (type: %s)</label></legend>"
                      % (esc(name), checked, esc(name), esc(blk.get("type", ""))))
         sugg = TTS_VOICE_SUGGESTIONS.get(name, [])
-        list_id = "voices_" + name
-        parts.append("<label>Giọng đọc</label><input type='text' name='voice_%s' value='%s' list='%s'>%s"
-                     % (esc(name), esc(blk.get("voice", "")), esc(list_id), datalist_html(list_id, sugg)))
+        parts.append("<label>Giọng đọc — chọn từ danh sách</label>")
+        parts.append(select_html("voice_sel_" + name, sugg, str(blk.get("voice", ""))))
+        parts.append("<label>hoặc nhập giọng khác</label><input type='text' name='voice_%s' placeholder='để trống = dùng giọng đã chọn ở trên'>" % esc(name))
         parts.append("<label>language (bắt buộc, mặc định: Tiếng Việt)</label>")
         parts.append("<input type='text' name='language_%s' value='%s'>" % (esc(name), esc(blk.get("language", DEFAULT_TTS_LANGUAGE))))
         parts.append("<p class='small'>format: %s · model: %s</p>" % (esc(blk.get("format", "—")), esc(blk.get("model", "—"))))
@@ -1869,13 +1924,15 @@ class Handler(BaseHTTPRequestHandler):
             form = self.read_form()
             content = form.get("content", "").strip()
             title = form.get("title", "").strip()
+            provider = form.get("provider", "").strip()
+            voice = form.get("voice", "").strip()
             if len(content) < 20:
                 self.send_json({"ok": False, "error": "Noi dung qua ngan (toi thieu 20 ky tu)."})
                 return
             job_id = "mp3-" + secrets.token_hex(4)
             with MP3_LOCK:
                 MP3_JOBS[job_id] = {"state": "running", "done": 0, "total": 0, "file": "", "error": ""}
-            threading.Thread(target=_mp3_run, args=(job_id, title, content), daemon=True).start()
+            threading.Thread(target=_mp3_run, args=(job_id, title, content, provider, voice), daemon=True).start()
             oplog("LIBRARY mp3 start: %s (%d ky tu)" % (title or job_id, len(content)))
             self.send_json({"ok": True, "job": job_id})
             return
