@@ -39,11 +39,20 @@ class MainActivity : Activity() {
         root.addView(web, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
+        val divider = android.view.View(this).apply {
+            setBackgroundColor(Color.parseColor("#2a5a3c"))
+        }
+        root.addView(divider, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.parseColor("#0f2e1d"))
         }
         val labels = listOf("Cài đặt", "Thư viện", "Tạo MP3", "Trạng thái")
+        val icons = listOf(
+            R.drawable.ic_tab_settings, R.drawable.ic_tab_library,
+            R.drawable.ic_tab_mp3, R.drawable.ic_tab_status
+        )
         val urls = listOf(
             PANEL_URL,
             PANEL_URL + "library",
@@ -54,9 +63,12 @@ class MainActivity : Activity() {
             TextView(this).apply {
                 text = label
                 setTextColor(Color.WHITE)
-                textSize = 13.5f
+                textSize = 12.5f
                 gravity = Gravity.CENTER
-                setPadding(2, 26, 2, 26)
+                setCompoundDrawablesWithIntrinsicBounds(
+                    null, getDrawable(icons[i]), null, null)
+                compoundDrawablePadding = dp(3)
+                setPadding(dp(2), dp(9), dp(2), dp(8))
                 layoutParams = LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
@@ -137,11 +149,18 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
     private fun selectTab(active: Int) {
         tabViews.forEachIndexed { i, tv ->
             tv.setBackgroundColor(
                 if (i == active) Color.parseColor("#1d5c38") else Color.TRANSPARENT)
             tv.alpha = if (i == active) 1f else 0.72f
+            tv.setTypeface(
+                null,
+                if (i == active) android.graphics.Typeface.BOLD
+                else android.graphics.Typeface.NORMAL
+            )
         }
     }
 
