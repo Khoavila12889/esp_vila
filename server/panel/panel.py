@@ -748,10 +748,16 @@ form:has(.preset-radio[value="chirp"]:checked) .custom-asr-fields{display:none}
 @media (max-width:768px){
   .wrap{padding:10px}
   h1{font-size:20px} h2{font-size:17px}
-  input[type=text],input[type=password],input[type=number],select,textarea{font-size:16px;padding:13px 12px}
+  input[type=text],input[type=password],input[type=number],select,textarea{font-size:16px;padding:13px 12px;width:100%;box-sizing:border-box}
   .btn{width:100%;padding:15px}
   .card{padding:12px}
   pre{font-size:11px}
+  table,tbody,tr,td,th{display:block;width:100%;box-sizing:border-box}
+  td,th{padding:3px 0}
+  button,.abtn,.dlbtn{min-height:44px}
+  .preset-card{padding:12px}
+  .libtabs button{flex:1 1 auto}
+  audio{width:100%}
 }
 """
 
