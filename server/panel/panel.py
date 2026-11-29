@@ -824,6 +824,40 @@ img,video,iframe{max-width:100%}
 *{-webkit-tap-highlight-color:transparent}
 .libtabs button,.abtn,.dlbtn,.btn{transition:background-color .15s ease,color .15s ease,border-color .15s ease}
 html{scroll-behavior:smooth}
+
+/* [GF-UI5] Lam dep trang Cai dat: the mem, tieu de co gach nhan,
+   o nhap co focus ring, nut Luu dinh day, chong tran chu dai */
+h1 .small{display:block;word-break:break-all;font-size:11px;margin-top:2px}
+td{word-break:break-word}
+.chip b{overflow-wrap:anywhere}
+.card{background:#151c2c;border:1px solid #2a3852;border-radius:14px;padding:18px;
+  margin-bottom:16px;box-shadow:0 2px 10px rgba(0,0,0,.25)}
+.card h2{font-size:18px;color:#dbeafe;display:flex;align-items:center;gap:9px;margin:2px 0 12px}
+.card h2::before{content:'';width:4px;height:19px;background:#22c55e;border-radius:2px;flex:none}
+.card table{width:100%}
+.card table td{padding:7px 10px 7px 0;border-bottom:1px dashed #26314a}
+.card table tr:last-child td{border-bottom:0}
+.card table td:first-child{color:#8fa1bd;white-space:nowrap}
+label{font-size:13px;font-weight:600;color:#9fb0cc;margin:14px 0 5px}
+input:not([type=radio]):not([type=checkbox]),select,textarea{border-radius:10px;background:#0b1120}
+input:not([type=radio]):not([type=checkbox]):focus,select:focus,textarea:focus{
+  border-color:#22c55e;outline:none;box-shadow:0 0 0 3px rgba(34,197,94,.18)}
+fieldset{border:1px solid #2a3852;border-radius:12px;background:#0d1322;padding:14px;margin:14px 0}
+legend{font-weight:700;color:#dbeafe}
+.btn{border-radius:10px;font-weight:700;background:linear-gradient(180deg,#2563eb,#1d4ed8)}
+.btn.danger{background:linear-gradient(180deg,#b91c1c,#991b1b)}
+.btn.gray{background:#3a4560}
+.preset-card{border-radius:12px;background:#0b1120}
+textarea.promptbox{height:300px;overflow-y:auto;overscroll-behavior:contain;
+  -webkit-overflow-scrolling:touch;font-size:15px;line-height:1.6}
+.savebar{position:sticky;bottom:10px;z-index:6;margin:16px 0 4px;padding:9px;
+  background:rgba(13,19,34,.88);border:1px solid #2a3852;border-radius:12px;
+  backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+.savebar .btn{width:100%}
+@media (max-width:768px){
+  .card{padding:14px}
+  .card table td:first-child{white-space:normal}
+}
 """
 
 
@@ -1572,7 +1606,7 @@ def render_main(data, banner=""):
     parts.append("</div>")
 
     # ---- Trang thai
-    parts.append("<div class='card'><h2>Trạng thái</h2><table>")
+    parts.append("<div class='card'><h2>📊 Trạng thái</h2><table>")
     parts.append("<tr><td>Container %s</td><td>%s (uptime %s)</td></tr>" % (
         esc(CONTAINER), "Đang chạy" if st["running"] else "Không chạy — " + esc(st["status"]), esc(st["uptime"])))
     parts.append("<tr><td>OTA health (localhost:18003)</td><td>%s</td></tr>" % (
@@ -1593,7 +1627,7 @@ def render_main(data, banner=""):
     parts.append("<form method='post' action='/save'>")
     parts.append("<input type='hidden' name='cfg_mtime' value='%d'>" % cfg_mtime_ns)
 
-    parts.append("<div class='card'><h2>Nghe (ASR)</h2>")
+    parts.append("<div class='card'><h2>🎙 Nghe (ASR)</h2>")
     parts.append("<p class='small'>Chọn engine nhận dạng giọng nói. Khi bấm Lưu &amp; Áp dụng, preset sẽ tự điền base_url, model và API key tương ứng.</p>")
     parts.append("<div class='preset-grid'>")
     for pid in ("groq", "chirp"):
@@ -1631,7 +1665,7 @@ def render_main(data, banner=""):
     parts.append("</div>")
     parts.append("</div>")
 
-    parts.append("<div class='card'><h2>Bộ não (LLM)</h2>")
+    parts.append("<div class='card'><h2>🧠 Bộ não (LLM)</h2>")
     if llm_blk.get("type") != "openai":
         parts.append("<div class='warn'>LLM hiện dùng provider type=<b>%s</b> (không phải openai). "
                      "Panel chỉ hiển thị, không ghi đè các trường của provider này.<br>"
@@ -1649,7 +1683,7 @@ def render_main(data, banner=""):
         parts.append("<input type='password' name='llm_apikey' placeholder='để trống = giữ nguyên key cũ' autocomplete='new-password'>")
     parts.append("</div>")
 
-    parts.append("<div class='card'><h2>Giọng nói (TTS)</h2>")
+    parts.append("<div class='card'><h2>🔊 Giọng nói (TTS)</h2>")
     parts.append("<p class='small'>Chọn provider đang dùng và giọng đọc. <b>Cảnh báo:</b> trường <b>language</b> "
                  "quyết định ngôn ngữ bot trả lời — để trống là bot bị ép trả lời tiếng Trung, panel sẽ chặn không cho lưu.</p>")
     for name, blk in (data.get("TTS", {}) or {}).items():
@@ -1671,7 +1705,7 @@ def render_main(data, banner=""):
         parts.append("</fieldset>")
     parts.append("</div>")
 
-    parts.append("<div class='card'><h2>Tìm kiếm web</h2>")
+    parts.append("<div class='card'><h2>🔎 Tìm kiếm web</h2>")
     parts.append("<p class='small'>Chọn nguồn tìm kiếm cho công cụ web_search. SearXNG chạy trên máy mail (IP Việt Nam sạch) — dữ liệu Việt đầy đủ nhất. Tavily là API dự phòng, key đang lưu sẵn trong cấu hình.</p>")
     parts.append("<div class='preset-grid'>")
     for pid in ("searxng", "tavily", "bing"):
@@ -1685,17 +1719,17 @@ def render_main(data, banner=""):
         parts.append("</label>")
     parts.append("</div></div>")
 
-    parts.append("<div class='card'><h2>Khác</h2>")
+    parts.append("<div class='card'><h2>⚙️ Khác</h2>")
     parts.append("<label>VAD — min_silence_duration_ms (300–1000)</label>")
     parts.append("<input type='number' name='vad_min_silence' min='300' max='1000' value='%s'>" % esc(vad_blk.get("min_silence_duration_ms", 500)))
     parts.append("<label>Prompt persona (Nghé)</label>")
-    parts.append("<textarea name='prompt_text' rows='14'>%s</textarea>" % esc(data.get("prompt", "")))
-    parts.append("<p><button class='btn' type='submit'>Lưu &amp; Áp dụng (tự backup + restart + kiểm tra)</button></p>")
+    parts.append("<textarea name='prompt_text' class='promptbox' rows='14'>%s</textarea>" % esc(data.get("prompt", "")))
+    parts.append("<p class='savebar'><button class='btn' type='submit'>Lưu &amp; Áp dụng (tự backup + restart + kiểm tra)</button></p>")
     parts.append("</div>")
     parts.append("</form>")
 
     # ---- Khoi phuc backup
-    parts.append("<div class='card'><h2>Khôi phục backup</h2>")
+    parts.append("<div class='card'><h2>💾 Khôi phục backup</h2>")
     if backups:
         parts.append("<form method='post' action='/restore'><label>Chọn bản backup (.bak-*)</label><select name='backup_name'>")
         for b in backups:
