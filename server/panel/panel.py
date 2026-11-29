@@ -782,6 +782,26 @@ form:has(.preset-radio[value="chirp"]:checked) .custom-asr-fields{display:none}
   .libtabs button{flex:1 1 auto}
   audio{width:100%}
 }
+
+/* [GF-UI2] Bo cuc gon gang: hang file, nut bam, the ket qua, trinh phat */
+html{color-scheme:dark}
+.audiorow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.audiorow .fname{flex:1 1 170px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+.audiorow .acts{display:flex;gap:8px;flex:none;flex-wrap:wrap}
+.dlbtn{display:inline-flex;align-items:center;justify-content:center;gap:6px;margin:0;padding:10px 14px;min-height:44px;box-sizing:border-box;border:1px solid #1d4d2e;cursor:pointer;font-size:14px}
+.dlbtn.blue{background:#2b6cb0;border-color:#2b5285;color:#eaf4ff}
+.dlbtn.del{background:#262f45;border-color:#33456b;color:#fda4af}
+.mp3done{display:block;background:#12271a;border:1px solid #22c55e;border-radius:10px;padding:12px;margin-top:10px}
+.mp3done .fname{display:block;margin-top:2px;font-weight:600;word-break:break-all}
+.mp3done .acts{display:flex;gap:8px;margin-top:10px}
+.mp3done .acts .dlbtn{flex:1}
+#mp3player{border-radius:10px;background:#171e2e;padding:6px;box-sizing:border-box}
+textarea{font-family:inherit;font-size:15px;line-height:1.55;border-radius:10px}
+.libcard h3{margin:4px 0 6px}
+@media (max-width:768px){
+  .libtabs{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .libtabs button{width:100%}
+}
 """
 
 
@@ -1173,7 +1193,7 @@ function pollMp3(btn, job){
   var st = document.getElementById('mp3status');
   fetch('/library/mp3/status?job='+encodeURIComponent(job)).then(function(r){ return r.json(); }).then(function(j){
     if(j.state === 'running'){ st.textContent = 'Đang tạo... '+j.done+'/'+j.total+' đoạn'; setTimeout(function(){ pollMp3(btn, job); }, 1500); }
-    else if(j.state === 'done'){ st.innerHTML = 'Xong! <a href="/library/mp3/file?name='+encodeURIComponent(j.file)+'">\u2b07 Tải MP3: '+j.file+'</a> <a href="javascript:void(0)" data-file="'+j.file+'" onclick="playMp3(this)">\u25b6 Nghe thử</a>'; btn.disabled = false; loadMp3List(); }
+    else if(j.state === 'done'){ st.innerHTML = '<span class="mp3done">Xong!<span class="fname">'+j.file+'</span><span class="acts"><button type="button" class="dlbtn blue" data-file="'+j.file+'" onclick="playMp3(this)">\u25b6 Nghe thử</button><a class="dlbtn" href="/library/mp3/file?name='+encodeURIComponent(j.file)+'">\u2b07 Tải về</a></span></span>'; btn.disabled = false; loadMp3List(); }
     else { st.textContent = 'Lỗi: '+(j.error||j.state); btn.disabled = false; }
   }).catch(function(e){ st.textContent = 'Lỗi: '+e; btn.disabled = false; });
 }
@@ -1190,7 +1210,7 @@ function loadMp3List(){
     if(j.files && j.files.length){
       h = '<h3>Đã tạo</h3>';
       j.files.forEach(function(f){
-        h += '<div class="audiorow"><span>'+f.name+' <span class="meta">('+f.size_kb+' KB)</span></span><span><button type="button" class="dlbtn" data-name="'+f.name+'" onclick="playMp3(this)">\u25b6 Nghe</button> <a class="dlbtn" href="/library/mp3/file?name='+encodeURIComponent(f.name)+'">\u2b07 Tải</a> <button type="button" class="dlbtn" data-name="'+f.name+'" onclick="delMp3(this)">Xoá</button></span></div>';
+        h += '<div class="audiorow"><span class="fname">'+f.name+' <span class="meta">('+f.size_kb+' KB)</span></span><span class="acts"><button type="button" class="dlbtn blue" data-name="'+f.name+'" onclick="playMp3(this)">\u25b6 Nghe</button><a class="dlbtn" href="/library/mp3/file?name='+encodeURIComponent(f.name)+'">\u2b07 Tải</a><button type="button" class="dlbtn del" data-name="'+f.name+'" onclick="delMp3(this)">Xoá</button></span></div>';
       });
     }
     document.getElementById('mp3list').innerHTML = h;
