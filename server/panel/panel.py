@@ -1025,12 +1025,12 @@ function toggleAudio(btn, id){
          + '<a class="dlbtn" href="'+url+'&dl=1">\u2b07 T\u1ea3i \u0111o\u1ea1n '+(c.chunk+1)+'</a></div>';
     });
     if(j.have < j.total_chunks){
-      h += '<p><button class="abtn" onclick="startRender(this,\''+id+'\')">\U0001f399 T\u1ea1o audio tr\u01b0\u1edbc ('+j.have+'/'+j.total_chunks+' \u0111o\u1ea1n)</button></p>';
+      h += '<p><button class="abtn" data-item="'+id+'" onclick="startRender(this)">🎙 Tạo audio trước ('+j.have+'/'+j.total_chunks+' đoạn)</button></p>';
     }
     box.innerHTML = h;
   }).catch(function(e){ box.innerHTML = '<p class="small">L\u1ed7i t\u1ea3i: '+e+'</p>'; });
 }
-function startRender(btn, id){
+function startRender(btn){ var id = btn.dataset.item;
   btn.disabled = true; btn.textContent = '\u0110ang t\u1ea1o audio\u2026';
   fetch('/library/render', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:'item='+encodeURIComponent(id)})
     .then(function(r){return r.json()}).then(function(){
