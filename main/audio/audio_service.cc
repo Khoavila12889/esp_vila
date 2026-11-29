@@ -348,6 +348,27 @@ void AudioService::AudioOutputTask() {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
         }
 
+        // Compute lightweight strided amplitude (0..100) for UI visualizers without blocking I2S.
+        if (!task.pcm.empty()) {
+            uint32_t sum = 0;
+            uint32_t count = 0;
+            const size_t n = task.pcm.size();
+            for (size_t i = 0; i < n; i += 16) {
+                int32_t s = task.pcm[i];
+                sum += static_cast<uint32_t>(s < 0 ? -s : s);
+                ++count;
+            }
+            uint32_t avg = count > 0 ? (sum / count) : 0;
+            // Scale typical speech PCM average (~0..8000) into 0..100
+            uint32_t level = (avg * 100) / 6500;
+            if (level > 100) {
+                level = 100;
+            }
+            output_audio_level_.store(static_cast<uint8_t>(level), std::memory_order_relaxed);
+        } else {
+            output_audio_level_.store(0, std::memory_order_relaxed);
+        }
+
         codec_->OutputData(task.pcm);
 
         /* Update the last output time */
@@ -830,6 +851,7 @@ bool AudioService::MarkPlaybackDrainedLocked() {
     if (!IsPlaybackDrainedLocked() || playback_drained_notified_) {
         return false;
     }
+    output_audio_level_.store(0, std::memory_order_relaxed);
     playback_drained_notified_ = true;
     return true;
 }

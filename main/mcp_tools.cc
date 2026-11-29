@@ -181,12 +181,40 @@ void McpServer::AddCommonTools() {
 
     auto backlight = board.GetBacklight();
     if (backlight) {
-        AddTool("self.screen.set_brightness", "Set the brightness of the screen.",
+        AddTool("self.screen.set_brightness",
+                "Set the screen backlight brightness (0-100). Works independently even while "
+                "speaking, telling stories, or playing audio without interrupting playback. "
+                "Use brightness=0 for 'tắt đèn nền' / 'tắt màn hình để nghe kể chuyện' (turns "
+                "backlight completely off while preserving saved brightness). Use low values "
+                "(1-15) for 'giảm độ sáng tối đa' (minimum dim brightness).",
                 PropertyList({Property("brightness", kPropertyTypeInteger, 0, 100)}),
                 [backlight](const PropertyList& properties) -> ReturnValue {
                     uint8_t brightness =
                         static_cast<uint8_t>(properties["brightness"].value<int>());
-                    backlight->SetBrightness(brightness, true);
+                    // Do not overwrite saved non-zero NVS brightness when turning backlight off (0)
+                    backlight->SetBrightness(brightness, brightness > 0);
+                    return true;
+                });
+
+        AddTool("self.screen.set_power",
+                "Turn the screen backlight OFF (on=false) or ON (on=true) independently without "
+                "stopping audio or storytelling. Use on=false for 'tắt đèn nền', 'tắt màn hình "
+                "để nghe kể chuyện'. Use on=true for 'bật lại màn hình', 'mở lại màn hình' "
+                "(restores previous brightness).",
+                PropertyList({Property("on", kPropertyTypeBoolean)}),
+                [backlight, &board](const PropertyList& properties) -> ReturnValue {
+                    bool on = properties["on"].value<bool>();
+                    if (on) {
+                        backlight->TurnOn();
+#ifdef HAVE_LVGL
+                        auto disp = board.GetDisplay();
+                        if (disp && disp->IsAudioOnlyMode() && disp->GetScreenEffect() == "black") {
+                            disp->SetAudioOnlyMode(false);
+                        }
+#endif
+                    } else {
+                        backlight->TurnOff();
+                    }
                     return true;
                 });
     }

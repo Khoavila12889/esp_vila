@@ -310,12 +310,18 @@ std::string WifiBoard::GetDeviceStatusJson() {
     // Screen
     auto screen = cJSON_CreateObject();
     if (auto backlight = board.GetBacklight()) {
-        cJSON_AddNumberToObject(screen, "brightness", backlight->brightness());
+        cJSON_AddNumberToObject(screen, "brightness", backlight->target_brightness());
+        cJSON_AddBoolToObject(screen, "backlight_on", !backlight->is_off());
     }
     if (auto display = board.GetDisplay(); display && display->height() > 64) {
         if (auto theme = display->GetTheme()) {
             cJSON_AddStringToObject(screen, "theme", theme->name().c_str());
         }
+        if (auto wp = display->GetWallpaper(); !wp.empty()) {
+            cJSON_AddStringToObject(screen, "wallpaper", wp.c_str());
+        }
+        cJSON_AddStringToObject(screen, "screen_effect", display->GetScreenEffect().c_str());
+        cJSON_AddBoolToObject(screen, "audio_only_mode", display->IsAudioOnlyMode());
     }
     cJSON_AddItemToObject(root, "screen", screen);
 

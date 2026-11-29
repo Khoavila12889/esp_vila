@@ -9,13 +9,18 @@
 #include <material_symbols.h>
 
 // Default theme & behavior
-#define FREENOVE_UI_DEFAULT_DARK          true
-#define FREENOVE_UI_DEFAULT_COLOR_PRESET  5
-#define FREENOVE_UI_ENABLE_STANDBY_CLOCK  true
-#define FREENOVE_UI_SHOW_CLOCK_SECONDS    true
-#define FREENOVE_UI_AVATAR_ACTIVE_SIZE    102
-#define FREENOVE_UI_AVATAR_STANDBY_SIZE   82
-#define FREENOVE_UI_CARD_RADIUS           16
+#define FREENOVE_UI_DEFAULT_DARK            true
+#define FREENOVE_UI_DEFAULT_COLOR_PRESET    5
+#define FREENOVE_UI_ENABLE_STANDBY_CLOCK    true
+#define FREENOVE_UI_SHOW_CLOCK_SECONDS      true
+#define FREENOVE_UI_AVATAR_ACTIVE_SIZE      102
+#define FREENOVE_UI_AVATAR_STANDBY_SIZE     82
+#define FREENOVE_UI_CARD_RADIUS             16
+
+// Storytelling / Audio-Only Screensaver (LCD burn-in protection)
+#define FREENOVE_STORY_SCREENSAVER_AUTO     true
+#define FREENOVE_STORY_SCREENSAVER_DELAY_S  15
+#define FREENOVE_STORY_AUTO_DIM_BRIGHTNESS  25
 
 // Touch coordinate transform (override here if touch axes are inverted)
 #define FREENOVE_TOUCH_SWAP_XY            true

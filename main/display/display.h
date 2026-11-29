@@ -91,6 +91,34 @@ public:
         return false;
     }
 
+    // Optional wallpaper, screen effect (burn-in protection screensaver), and audio-only night mode
+    virtual bool SetWallpaper(const std::string& wallpaper) {
+        (void)wallpaper;
+        return false;
+    }
+    virtual std::string GetWallpaper() const { return ""; }
+    virtual bool SetBackgroundImageUrl(const std::string& url) {
+        (void)url;
+        return false;
+    }
+    virtual std::string GetBackgroundImageUrl() const { return ""; }
+    virtual bool SetScreenEffect(const std::string& effect) {
+        (void)effect;
+        return false;
+    }
+    virtual std::string GetScreenEffect() const { return "off"; }
+    virtual bool SetAudioOnlyMode(bool enabled, const std::string& effect = "") {
+        (void)enabled;
+        (void)effect;
+        return false;
+    }
+    virtual bool IsAudioOnlyMode() const { return false; }
+    virtual bool SetAutoStoryScreensaver(bool enabled) {
+        (void)enabled;
+        return false;
+    }
+    virtual bool IsAutoStoryScreensaver() const { return false; }
+
     inline int width() const { return width_; }
     inline int height() const { return height_; }
     inline bool IsSetupUICalled() const { return setup_ui_called_; }

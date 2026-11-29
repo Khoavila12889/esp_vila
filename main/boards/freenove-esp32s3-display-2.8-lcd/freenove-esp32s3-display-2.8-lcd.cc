@@ -13,6 +13,7 @@
 #include "button.h"
 #include "config.h"
 #include "mcp_server.h"
+#include "settings.h"
 #include "adc_battery_monitor.h"
 
 #include <esp_log.h>
@@ -44,12 +45,14 @@ private:
         static int16_t last_x = 0;
         static int16_t last_y = 0;
         static bool last_pressed = false;
+        static bool swallow_until_release = false;
         static int64_t last_poll_us = 0;
         static int consecutive_errors = 0;
 
         data->point.x = last_x;
         data->point.y = last_y;
-        data->state = last_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+        data->state = (last_pressed && !swallow_until_release) ? LV_INDEV_STATE_PRESSED
+                                                               : LV_INDEV_STATE_RELEASED;
 
         auto* self = static_cast<FreenoveESP32S3Display*>(lv_indev_get_user_data(indev));
         if (self == nullptr || self->touch_dev_ == nullptr) {
@@ -73,6 +76,7 @@ private:
                 ++consecutive_errors;
             }
             last_pressed = false;
+            swallow_until_release = false;
             data->state = LV_INDEV_STATE_RELEASED;
             return;
         }
@@ -81,6 +85,23 @@ private:
         uint8_t points = buf[0] & 0x0F;
         if (points == 0 || points > 2) {
             last_pressed = false;
+            swallow_until_release = false;
+            data->state = LV_INDEV_STATE_RELEASED;
+            return;
+        }
+
+        // If backlight is currently OFF (e.g. turned off during storytelling), tapping the screen
+        // smoothly wakes the backlight and swallows this first touch so it never accidentally
+        // aborts ongoing storytelling/audio playback.
+        if (auto* backlight = self->GetBacklight(); backlight != nullptr && backlight->is_off()) {
+            backlight->TurnOn();
+            swallow_until_release = true;
+            last_pressed = true;
+            data->state = LV_INDEV_STATE_RELEASED;
+            return;
+        }
+        if (swallow_until_release) {
+            last_pressed = true;
             data->state = LV_INDEV_STATE_RELEASED;
             return;
         }
@@ -250,6 +271,118 @@ private:
     }
 
     void InitializeTools() {
+        auto& mcp_server = McpServer::GetInstance();
+
+        mcp_server.AddTool(
+            "self.screen.set_wallpaper",
+            "Change the screen wallpaper / background style. Use for 'đổi hình nền', 'đổi nền "
+            "đen', 'hình nền bầu trời sao', 'hình nền rừng đêm', 'hình nền hoàng hôn', 'hình nền "
+            "đại dương', 'hình nền mặc định'.\n"
+            "Args:\n"
+            "  `wallpaper`: One of 'default', 'black' (pure #000000 to reduce heat & burn-in), "
+            "'midnight' (starry night), 'forest', 'sunset' (warm bedtime), 'ocean', or 'next' to "
+            "cycle to the next wallpaper.",
+            PropertyList({Property("wallpaper", kPropertyTypeString, std::string("next"))}),
+            [this](const PropertyList& properties) -> ToolResult {
+                auto wp = properties["wallpaper"].value<std::string>();
+                if (display_ == nullptr || !display_->SetWallpaper(wp)) {
+                    return std::unexpected(
+                        "Invalid wallpaper. Supported: default, black, midnight, forest, sunset, "
+                        "ocean, next");
+                }
+                return std::string("Wallpaper set to: ") + display_->GetWallpaper();
+            });
+
+        mcp_server.AddTool(
+            "self.screen.set_wallpaper_image",
+            "Set a custom static (PNG, JPEG) or animated (GIF) image from an HTTP/HTTPS URL as the "
+            "full-screen background wallpaper, with translucent HUD cards on top. Pass empty string "
+            "or 'clear' to remove the image background. Note: ESP32 firmware natively decodes "
+            "animated GIF, PNG, and JPEG (convert WebP images to GIF or PNG/JPG first).\n"
+            "Args:\n"
+            "  `url`: HTTP/HTTPS URL to a .gif (animated), .png, or .jpg image (max 1.5MB), or "
+            "'clear' to remove.",
+            PropertyList({Property("url", kPropertyTypeString)}),
+            [this](const PropertyList& properties) -> ToolResult {
+                auto url = properties["url"].value<std::string>();
+                if (display_ == nullptr || !display_->SetBackgroundImageUrl(url)) {
+                    return std::unexpected(
+                        "Failed to start loading wallpaper image (must be http/https URL to "
+                        "GIF/PNG/JPG, or 'clear')");
+                }
+                return url.empty() || url == "clear"
+                           ? std::string("Background image cleared")
+                           : std::string("Downloading and applying background image from URL");
+            });
+
+        mcp_server.AddTool(
+            "self.screen.set_screen_effect",
+            "Enable, switch, or disable lightweight LCD burn-in protection screen effects "
+            "(screensaver) running on pure black #000000 without lagging audio playback. Use for "
+            "'bật hiệu ứng bảo vệ màn hình', 'bật hiệu ứng sóng âm thanh', 'bật hiệu ứng đom đóm / "
+            "sao băng', 'bật đồng hồ chống lưu ảnh', 'đổi hiệu ứng màn hình', 'tắt hiệu ứng màn "
+            "hình'.\n"
+            "Args:\n"
+            "  `effect`: One of 'visualizer' (audio wave bars), 'stars' (slow fireflies & shooting "
+            "star), 'clock' (pixel-shifting night clock), 'black' (pure #000000), 'off' (disable), "
+            "or 'next' to cycle.",
+            PropertyList({Property("effect", kPropertyTypeString, std::string("stars"))}),
+            [this](const PropertyList& properties) -> ToolResult {
+                auto eff = properties["effect"].value<std::string>();
+                if (display_ == nullptr || !display_->SetScreenEffect(eff)) {
+                    return std::unexpected(
+                        "Invalid screen effect. Supported: visualizer, stars, clock, black, off, "
+                        "next");
+                }
+                return std::string("Screen effect set to: ") + display_->GetScreenEffect();
+            });
+
+        mcp_server.AddTool(
+            "self.screen.set_audio_only_mode",
+            "Enter or exit Audio-Only / Night Mode / Storytelling Screensaver mode while keeping "
+            "audio & storytelling playing smoothly. Use for 'chuyển sang chế độ chỉ nghe âm thanh', "
+            "'bật chế độ ban đêm nghe kể chuyện', 'tắt màn hình chỉ nghe kể chuyện', 'thoát chế độ "
+            "chỉ nghe âm thanh'.\n"
+            "Args:\n"
+            "  `enabled`: true to enter audio-only/night mode, false to return to normal UI.\n"
+            "  `effect`: Visual mode while enabled: 'black' (pure #000000, default), 'stars', "
+            "'visualizer', or 'clock'.\n"
+            "  `turn_off_backlight`: Optional. Set true to also turn PWM backlight completely OFF "
+            "(brightness=0) while audio keeps playing.\n"
+            "  `auto_on_story`: Optional. Keep true to automatically dim and enable screensaver "
+            "during long storytelling sessions.",
+            PropertyList({Property("enabled", kPropertyTypeBoolean),
+                          Property("effect", kPropertyTypeString, std::string("black")),
+                          Property("turn_off_backlight", kPropertyTypeBoolean, false),
+                          Property("auto_on_story", kPropertyTypeBoolean, true)}),
+            [this](const PropertyList& properties) -> ToolResult {
+                bool enabled = properties["enabled"].value<bool>();
+                auto eff = properties["effect"].value<std::string>();
+                bool turn_off_bl = properties["turn_off_backlight"].value<bool>();
+                bool auto_story = properties["auto_on_story"].value<bool>();
+
+                if (display_ == nullptr) {
+                    return std::unexpected("Display unavailable");
+                }
+                display_->SetAutoStoryScreensaver(auto_story);
+                display_->SetAudioOnlyMode(enabled, eff);
+
+                if (auto* bl = GetBacklight(); bl != nullptr) {
+                    if (enabled && turn_off_bl) {
+                        bl->TurnOff();
+                    } else if (enabled && !bl->is_off() &&
+                               bl->target_brightness() > FREENOVE_STORY_AUTO_DIM_BRIGHTNESS) {
+                        bl->SetBrightness(FREENOVE_STORY_AUTO_DIM_BRIGHTNESS, false);
+                    } else if (!enabled &&
+                               (bl->is_off() ||
+                                bl->target_brightness() == FREENOVE_STORY_AUTO_DIM_BRIGHTNESS)) {
+                        bl->TurnOn();
+                    }
+                }
+                return enabled ? (std::string("Audio-only mode enabled (effect=") +
+                                  display_->GetScreenEffect() + ")")
+                               : std::string("Audio-only mode disabled");
+            });
     }
 
 public:
@@ -262,7 +395,14 @@ public:
         InitializeTouch();
         InitializeButtons();
         InitializeTools();
-        GetBacklight()->SetBrightness(100);
+        {
+            Settings settings("display", false);
+            int saved = settings.GetInt("brightness", 100);
+            if (saved <= 0 || saved > 100) {
+                saved = 100;
+            }
+            GetBacklight()->SetBrightness(static_cast<uint8_t>(saved), false);
+        }
     }
 
     virtual Led *GetLed() override {

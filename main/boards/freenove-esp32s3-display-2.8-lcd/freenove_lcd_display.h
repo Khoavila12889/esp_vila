@@ -15,6 +15,10 @@ public:
     using ActionCallback = std::function<void()>;
 
     static constexpr int kColorPresetCount = 6;
+    static constexpr int kWallpaperCount = 6;
+    static constexpr int kVizBarCount = 11;
+    static constexpr int kStarCount = 10;
+    static constexpr int kBgStarCount = 8;
 
     FreenoveLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_t panel, int width,
                        int height, int offset_x, int offset_y, bool mirror_x, bool mirror_y,
@@ -34,7 +38,45 @@ public:
     void UpdateStatusBar(bool update_all = false) override;
     void SetHideSubtitle(bool hide) override;
 
+    // Wallpaper, Screen Effects (burn-in protection), and Audio-Only Night Mode
+    bool SetWallpaper(const std::string& wallpaper) override;
+    std::string GetWallpaper() const override;
+    bool SetBackgroundImageUrl(const std::string& url) override;
+    std::string GetBackgroundImageUrl() const override;
+    bool SetScreenEffect(const std::string& effect) override;
+    std::string GetScreenEffect() const override;
+    bool SetAudioOnlyMode(bool enabled, const std::string& effect = "") override;
+    bool IsAudioOnlyMode() const override;
+    bool SetAutoStoryScreensaver(bool enabled) override;
+    bool IsAutoStoryScreensaver() const override;
+
 private:
+    enum class WallpaperStyle : int {
+        kDefault = 0,
+        kBlack = 1,
+        kMidnight = 2,
+        kForest = 3,
+        kSunset = 4,
+        kOcean = 5,
+    };
+
+    enum class ScreenEffect : int {
+        kOff = 0,
+        kVisualizer = 1,
+        kStars = 2,
+        kClock = 3,
+        kBlack = 4,
+    };
+
+    struct StarParticle {
+        int16_t x = 0;
+        int16_t y = 0;
+        int8_t vx = 1;
+        int8_t vy = 0;
+        uint8_t size = 3;
+        uint8_t phase = 0;
+        uint8_t speed = 1;
+    };
     struct Palette {
         lv_color_t screen_bg;
         lv_color_t top_bar_bg;
@@ -78,6 +120,20 @@ private:
     void CloseSettingsOverlay();
     void RefreshSettingsValues();
     void ToggleMute();
+
+    // Screensaver / Wallpaper internal helpers (must be called under DisplayLockGuard)
+    void SetupScreensaverUI(lv_obj_t* screen, const lv_font_t* text_font);
+    void ApplyWallpaperBackgroundLocked();
+    void ClearBackgroundImageLocked();
+    bool ApplyBackgroundImageDataLocked(uint8_t* data, size_t size);
+    void MaybeStartSavedBgLoad();
+    static void BgImageLoadTask(void* arg);
+    void ActivateScreensaverLocked(ScreenEffect effect, bool manual, bool audio_only);
+    void DeactivateScreensaverLocked(bool restore_auto_dim);
+    void UpdateAutoStoryScreensaverLocked(DeviceState state);
+    void OnScreensaverTick();
+    static void ScreensaverTimerCb(lv_timer_t* timer);
+    static void OnScreensaverClickCb(lv_event_t* e);
 
     static void OnTalkClickCb(lv_event_t* e);
     static void OnTalkLongPressCb(lv_event_t* e);
@@ -179,6 +235,50 @@ private:
     int64_t last_weather_fetch_us_ = 0;
     std::atomic<bool> weather_fetching_{false};
     ActionCallback wifi_config_cb_;
+
+    // Wallpaper & Screensaver / Night Mode overlay elements
+    lv_obj_t* bg_image_ = nullptr;
+    std::unique_ptr<LvglImage> bg_image_owned_;
+    std::unique_ptr<LvglGif> bg_gif_controller_;
+    uint8_t* bg_gif_raw_data_ = nullptr;
+    lv_img_dsc_t bg_gif_src_dsc_ = {};
+    std::string bg_image_url_;
+    std::atomic<bool> bg_image_loading_{false};
+    bool bg_image_boot_loaded_ = false;
+    bool bg_image_active_ = false;
+
+    lv_obj_t* bg_stars_[kBgStarCount] = {nullptr};
+    lv_obj_t* screensaver_overlay_ = nullptr;
+    lv_obj_t* ss_viz_container_ = nullptr;
+    lv_obj_t* ss_viz_bars_[kVizBarCount] = {nullptr};
+    lv_obj_t* ss_stars_[kStarCount] = {nullptr};
+    lv_obj_t* ss_meteor_ = nullptr;
+    lv_obj_t* ss_clock_box_ = nullptr;
+    lv_obj_t* ss_clock_label_ = nullptr;
+    lv_obj_t* ss_status_label_ = nullptr;
+    lv_obj_t* ss_black_hint_label_ = nullptr;
+    lv_timer_t* screensaver_timer_ = nullptr;
+
+    std::atomic<int> wallpaper_{static_cast<int>(WallpaperStyle::kDefault)};
+    std::atomic<int> active_effect_{static_cast<int>(ScreenEffect::kOff)};
+    std::atomic<int> preferred_effect_{static_cast<int>(ScreenEffect::kStars)};
+    std::atomic<bool> screensaver_active_{false};
+    std::atomic<bool> audio_only_mode_{false};
+    std::atomic<bool> auto_story_screensaver_{true};
+    bool screensaver_auto_activated_ = false;
+    bool auto_dimmed_backlight_ = false;
+    uint8_t pre_auto_dim_brightness_ = 80;
+    int64_t speaking_start_us_ = 0;
+    uint32_t ss_tick_ = 0;
+    uint8_t ss_viz_levels_[kVizBarCount] = {0};
+    StarParticle ss_star_state_[kStarCount];
+    int16_t ss_meteor_x_ = -30;
+    int16_t ss_meteor_y_ = 30;
+    uint8_t ss_meteor_cooldown_ = 20;
+    int16_t ss_clock_x_ = 70;
+    int16_t ss_clock_y_ = 88;
+    int8_t ss_clock_dx_ = 6;
+    int8_t ss_clock_dy_ = 4;
 };
 
 #endif  // FREENOVE_LCD_DISPLAY_H

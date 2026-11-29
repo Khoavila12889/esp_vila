@@ -133,7 +133,11 @@ class McpServerTest(unittest.TestCase):
                 #include <memory>
                 #include <string>
                 struct AudioCodec { void SetOutputVolume(int) { std::abort(); } };
-                struct Backlight { void SetBrightness(uint8_t, bool) { std::abort(); } };
+                struct Backlight {
+                    void SetBrightness(uint8_t, bool) { std::abort(); }
+                    void TurnOff() { std::abort(); }
+                    void TurnOn() { std::abort(); }
+                };
                 #include "camera.h"
                 struct NetworkError {
                     std::string ToString() const { return "host-test network error"; }
