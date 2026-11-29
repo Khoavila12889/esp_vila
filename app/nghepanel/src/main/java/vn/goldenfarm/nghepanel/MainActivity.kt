@@ -6,12 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.view.Gravity
-import android.view.View
-import android.view.WindowInsets
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.URLUtil
@@ -38,18 +35,10 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // [GF-APK17] Ve tran canh (edge-to-edge): thanh tab xanh keo dai
-        // toi sat day man hinh, khong con dai den he thong o duoi.
+        // [GF-APK19] Khong dung edge-to-edge/insets nua:
+        // ban 1.7/1.8 lam mat thanh tab tren HyperOS. Chi to
+        // mau vung dieu huong bang mau thanh tab cho lien mach.
         window.navigationBarColor = Color.parseColor("#0f2e1d")
-        window.statusBarColor = Color.parseColor("#0f1420")
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false)
-        } else {
-            @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility =
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -75,6 +64,11 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            // [GF-APK19b] Tat can baseline: nut Dan co 2 dong TEXT (emoji +
+            // chu) trong khi tab dung icon + 1 dong chu — LinearLayout mac
+            // dinh can theo baseline nen day nut Dan lech xuong khoi thanh.
+            setBaselineAligned(false)
+            gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor("#0f2e1d"))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -123,23 +117,6 @@ class MainActivity : Activity() {
         }
         bar.addView(pasteBtn)
         root.addView(bar)
-        // Dem tren = thanh trang thai (noi dung khong chay duoi dong ho),
-        // dem duoi cua thanh tab = vung dieu huong -> nen xanh cua thanh
-        // tab phu toi tan day man hinh, nut bam van nam tren vung cu chi.
-        root.setOnApplyWindowInsetsListener { _, insets ->
-            val topInset: Int
-            val navInset: Int
-            if (Build.VERSION.SDK_INT >= 30) {
-                topInset = insets.getInsets(WindowInsets.Type.statusBars()).top
-                navInset = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
-            } else {
-                @Suppress("DEPRECATION") topInset = insets.systemWindowInsetTop
-                @Suppress("DEPRECATION") navInset = insets.systemWindowInsetBottom
-            }
-            root.setPadding(0, topInset, 0, 0)
-            bar.setPadding(0, 0, 0, navInset)
-            insets
-        }
         setContentView(root)
 
         with(web.settings) {
