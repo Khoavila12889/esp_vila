@@ -802,6 +802,8 @@ html{color-scheme:dark}
 .mp3done .acts .dlbtn{flex:1}
 #mp3player{border-radius:10px;background:#171e2e;padding:6px;box-sizing:border-box}
 textarea{font-family:inherit;font-size:15px;line-height:1.55;border-radius:10px}
+.ivoice{margin-top:10px}
+.ivoice select{margin:3px 0}
 textarea.bigtext{height:62vh;min-height:240px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 .libcard h3{margin:4px 0 6px}
 @media (max-width:768px){
@@ -970,8 +972,22 @@ def lib_tts_block():
     return name, blk
 
 
+def lib_item_block(item):
+    """Block TTS hieu luc cho mot muc thu vien: giong rieng cua muc neu co."""
+    prov = (item or {}).get("tts_provider", "")
+    if prov:
+        _, data = read_config()
+        blk = (data.get("TTS", {}) or {}).get(prov)
+        if isinstance(blk, dict) and blk.get("type") == "openai":
+            blk = dict(blk)
+            if item.get("tts_voice"):
+                blk["voice"] = item["tts_voice"]
+            return prov, blk
+    return lib_tts_block()
+
+
 def lib_cache_key(item):
-    _, blk = lib_tts_block()
+    _, blk = lib_item_block(item)
     raw = blk.get("speed", blk.get("speech_rate", ""))
     try:
         speed_s = str(float(raw))
@@ -1110,8 +1126,10 @@ def lib_audio_info(item):
                "size_kb": round(os.path.getsize(pth) / 1024.0, 1),
                "duration_s": ogg_duration_s(pth) if ext == "ogg" else None}
               for idx, pth, ext in files]
-    _, blk = lib_tts_block()
+    _, blk = lib_item_block(item)
     return {"id": item.get("id"), "title": item.get("title"),
+            "tts_provider": item.get("tts_provider", ""),
+            "tts_voice": item.get("tts_voice", ""),
             "total_chunks": len(lib_chunks(item.get("content", ""))),
             "have": len(chunks), "chunks": chunks,
             "voice": blk.get("voice", ""), "model": blk.get("model", "")}
@@ -1126,7 +1144,7 @@ def _render_run(item_id):
         if not item:
             upd(state="error", error="Khong tim thay muc")
             return
-        name, blk = lib_tts_block()
+        name, blk = lib_item_block(item)
         if blk.get("type") != "openai":
             upd(state="error", error="Provider %s (type %s) chua ho tro tao audio tu Panel" % (name, blk.get("type")))
             return
@@ -1303,6 +1321,66 @@ function armForm(f){
   if(b && !armBtn(b)) return false;
   return true;
 }
+function itemProviders(){ return (typeof MP3_PROVIDERS !== 'undefined') ? MP3_PROVIDERS : []; }
+function fillItemVoices(ps){
+  var vs = document.querySelector("select.ivoc[data-item='" + ps.dataset.item + "']");
+  if(!vs) return;
+  var cur = vs.dataset.cur || '';
+  vs.innerHTML = '';
+  var p = null;
+  itemProviders().forEach(function(x){ if(x.name === ps.value) p = x; });
+  var list = [];
+  if(p){
+    list = (p.voices || []).slice();
+    if(p.cur && list.indexOf(p.cur) < 0) list.unshift(p.cur);
+  }
+  if(cur && list.indexOf(cur) < 0) list.unshift(cur);
+  if(!list.length) list = [''];
+  list.forEach(function(v){
+    var o = document.createElement('option');
+    o.value = v; o.textContent = v || '(giọng mặc định của nhà cung cấp)';
+    if(v === cur) o.selected = true;
+    vs.appendChild(o);
+  });
+}
+function initItemVoices(){
+  document.querySelectorAll('select.iprov').forEach(function(ps){
+    if(ps.dataset.done) return;
+    ps.dataset.done = '1';
+    var cur = ps.dataset.cur || '';
+    var o0 = document.createElement('option');
+    o0.value = ''; o0.textContent = 'Mặc định (giọng chung)';
+    ps.appendChild(o0);
+    itemProviders().forEach(function(p){
+      var o = document.createElement('option');
+      o.value = p.name; o.textContent = p.name;
+      if(p.name === cur) o.selected = true;
+      ps.appendChild(o);
+    });
+    fillItemVoices(ps);
+  });
+}
+function saveItemVoice(btn){
+  var wrap = btn.closest('.ivoice');
+  var ps = wrap.querySelector('select.iprov');
+  var vs = wrap.querySelector('select.ivoc');
+  var msg = wrap.querySelector('.ivmsg');
+  btn.disabled = true;
+  var body = 'id=' + encodeURIComponent(ps.dataset.item)
+    + '&provider=' + encodeURIComponent(ps.value)
+    + '&voice=' + encodeURIComponent(vs.value);
+  fetch('/library/voice', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:body})
+    .then(function(r){ return r.json(); })
+    .then(function(j){
+      btn.disabled = false;
+      if(j.ok){
+        ps.dataset.cur = ps.value; vs.dataset.cur = vs.value;
+        msg.textContent = 'Đã lưu ✔';
+      } else { msg.textContent = 'Lỗi: ' + (j.error || 'không rõ'); }
+    })
+    .catch(function(e){ btn.disabled = false; msg.textContent = 'Lỗi: ' + e; });
+}
+document.addEventListener('DOMContentLoaded', initItemVoices);
 function startRender(btn){ var id = btn.dataset.item;
   btn.disabled = true; btn.textContent = '\u0110ang t\u1ea1o audio\u2026';
   fetch('/library/render', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:'item='+encodeURIComponent(id)})
@@ -1345,10 +1423,16 @@ def render_library():
                 "onsubmit=\"return armForm(this)\">"
                 "<input type='hidden' name='id' value='%s'>"
                 "<button class='abtn' type='submit'>Xoá</button></form></div>"
-                "<div class='audiobox' id='audio-%s' style='display:none'></div></div>"
+                "<div class='audiobox' id='audio-%s' style='display:none'></div>"
+                "<div class='ivoice'><span class='small'>Giọng riêng cho mục này (board đọc bằng giọng này):</span><br>"
+                "<select class='iprov' data-item='%s' data-cur='%s' onchange='fillItemVoices(this)'></select>"
+                "<select class='ivoc' data-item='%s' data-cur='%s'></select>"
+                "<button class='abtn' type='button' onclick='saveItemVoice(this)'>Lưu giọng</button> "
+                "<span class='ivmsg small'></span></div></div>"
                 % (esc(it.get("title", "")), esc(LIB_TYPES.get(it.get("type", "khac"), "Văn bản")),
                    len(it.get("content", "")), esc(str(it.get("created_at", ""))[:10]),
-                   iid, iid, iid))
+                   iid, iid, iid, iid, esc(it.get("tts_provider", "")), iid,
+                   esc(it.get("tts_voice", ""))))
     else:
         parts.append("<p>Thư viện đang trống.</p>")
     parts.append("</div>")
@@ -1952,6 +2036,26 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=_mp3_run, args=(job_id, title, content, provider, voice, speed), daemon=True).start()
             oplog("LIBRARY mp3 start: %s (%d ky tu)" % (title or job_id, len(content)))
             self.send_json({"ok": True, "job": job_id})
+            return
+        if path == "/library/voice":
+            form = self.read_form()
+            iid = form.get("id", "").strip()
+            prov = form.get("provider", "").strip()
+            voice = form.get("voice", "").strip()
+            items = lib_load()
+            it = next((x for x in items if x.get("id") == iid), None)
+            if not it:
+                self.send_json({"ok": False, "error": "not found"})
+                return
+            if prov:
+                it["tts_provider"] = prov
+                it["tts_voice"] = voice
+            else:
+                it.pop("tts_provider", None)
+                it.pop("tts_voice", None)
+            lib_save(items)
+            oplog("LIBRARY voice: %s -> %s / %s" % (iid, prov or "(mac dinh)", voice))
+            self.send_json({"ok": True})
             return
         if path == "/library/mp3/delete":
             form = self.read_form()

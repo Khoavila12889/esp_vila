@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 TAG = __name__
 
 LIBRARY_FILE = "/opt/xiaozhi-esp32-server/data/library.json"
+CONFIG_FILE = "/opt/xiaozhi-esp32-server/data/.config.yaml"
 CHUNK_CHARS = 400
 
 # [GF] Tien tong hop song song: render MP3 tung doan bang nhieu luong,
@@ -230,7 +231,60 @@ def _send_file_sentence(conn, path):
     )
 
 
+def _item_tts(item):
+    """Block TTS rieng cua muc (Panel gan giong rieng) -> dict, hoac None."""
+    prov = (item or {}).get("tts_provider", "")
+    if not prov:
+        return None
+    try:
+        import yaml
+
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            cfg = yaml.safe_load(f) or {}
+        blk = (cfg.get("TTS", {}) or {}).get(prov)
+        if not isinstance(blk, dict) or blk.get("type") != "openai":
+            return None
+        out = dict(blk)
+        if item.get("tts_voice"):
+            out["voice"] = item["tts_voice"]
+        return out
+    except Exception:
+        return None
+
+
+def _http_tts(blk, text, path):
+    """Goi thang endpoint OpenAI-compat cua block TTS, ghi file audio."""
+    import urllib.request
+
+    payload = {"model": blk.get("model"), "input": text,
+               "voice": blk.get("voice"),
+               "response_format": blk.get("format") or "mp3"}
+    try:
+        payload["speed"] = float(blk.get("speed", 1))
+    except Exception:
+        pass
+    req = urllib.request.Request(
+        blk.get("api_url"), data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json",
+                 "Authorization": "Bearer %s" % blk.get("api_key", "")})
+    with urllib.request.urlopen(req, timeout=300) as r:
+        data = r.read()
+    with open(path, "wb") as f:
+        f.write(data)
+
+
 def _cache_key(conn, item):
+    ov = _item_tts(item)
+    if ov:
+        raw = ov.get("speed", ov.get("speech_rate", ""))
+        try:
+            speed = str(float(raw))
+        except Exception:
+            speed = str(raw)
+        h = hashlib.sha256()
+        h.update(("%s|%s|%s|" % (ov.get("model", "?"), ov.get("voice", "?"), speed)).encode("utf-8"))
+        h.update(item.get("content", "").encode("utf-8"))
+        return h.hexdigest()[:16]
     tts = getattr(conn, "tts", None)
     voice = getattr(tts, "voice", "?")
     model = getattr(tts, "model", type(tts).__name__ if tts else "?")
@@ -279,10 +333,15 @@ def _render_tasks(conn, item, chunks, key):
         path = os.path.join(d, f"chunk-{i:03d}.ogg")
         if os.path.exists(path) and os.path.getsize(path) > 1024:
             return path, await asyncio.to_thread(_duration_s, path)
-        tmp = os.path.join(d, f"chunk-{i:03d}.tmp.mp3")
+        ov = _item_tts(item)
+        ext = (ov.get("format") or "mp3") if ov else "mp3"
+        tmp = os.path.join(d, f"chunk-{i:03d}.tmp.{ext}")
 
         def _run():
-            asyncio.run(conn.tts.text_to_speak(text, tmp))
+            if ov:
+                _http_tts(ov, text, tmp)
+            else:
+                asyncio.run(conn.tts.text_to_speak(text, tmp))
 
         def _transcode():
             # Nen Opus 24kbps / 16kHz / mono - dung dinh dang mach phat,
@@ -306,8 +365,8 @@ def _render_tasks(conn, item, chunks, key):
                     return path, await asyncio.to_thread(_duration_s, path)
             except Exception:
                 pass
-        # Fallback: giu MP3 neu nen loi
-        mp3 = os.path.join(d, f"chunk-{i:03d}.mp3")
+        # Fallback: giu file goc neu nen loi
+        mp3 = os.path.join(d, f"chunk-{i:03d}.{ext}")
         os.replace(tmp, mp3)
         return mp3, await asyncio.to_thread(_duration_s, mp3)
 
