@@ -1022,7 +1022,7 @@ MP3_JOBS = {}
 MP3_LOCK = threading.Lock()
 
 
-def _mp3_run(job_id, title, content, provider="", voice=""):
+def _mp3_run(job_id, title, content, provider="", voice="", speed=""):
     def upd(**kw):
         with MP3_LOCK:
             MP3_JOBS.setdefault(job_id, {}).update(kw)
@@ -1035,6 +1035,14 @@ def _mp3_run(job_id, title, content, provider="", voice=""):
                 name, blk = provider, dict(pb)
                 if voice:
                     blk["voice"] = voice
+        sv = None
+        if speed:
+            try:
+                sv = float(speed)
+                if not (0.5 <= sv <= 2.0) or sv == 1.0:
+                    sv = None
+            except Exception:
+                sv = None
         if blk.get("type") != "openai":
             upd(state="error", error="Provider %s (type %s) chua ho tro tao MP3 tu Panel" % (name, blk.get("type")))
             return
@@ -1074,9 +1082,12 @@ def _mp3_run(job_id, title, content, provider="", voice=""):
         rc, _, err = run_cmd(["docker", "cp", work + "/.", "%s:/tmp/mp3work/" % CONTAINER], timeout=120)
         if rc != 0:
             raise RuntimeError("docker cp: %s" % (err or "")[:200])
-        rc, _, err = run_cmd(["docker", "exec", CONTAINER, "ffmpeg", "-nostdin", "-y", "-v", "error",
-                              "-f", "concat", "-safe", "0", "-i", "/tmp/mp3work/list.txt",
-                              "-c:a", "libmp3lame", "-b:a", "64k", "/tmp/mp3work/out.mp3"], timeout=600)
+        ff = ["docker", "exec", CONTAINER, "ffmpeg", "-nostdin", "-y", "-v", "error",
+              "-f", "concat", "-safe", "0", "-i", "/tmp/mp3work/list.txt"]
+        if sv:
+            ff += ["-af", "atempo=%.3f" % sv]
+        ff += ["-c:a", "libmp3lame", "-b:a", "64k", "/tmp/mp3work/out.mp3"]
+        rc, _, err = run_cmd(ff, timeout=600)
         if rc != 0:
             raise RuntimeError("ffmpeg: %s" % (err or "")[:200])
         rc, _, err = run_cmd(["docker", "cp", "%s:/tmp/mp3work/out.mp3" % CONTAINER,
@@ -1237,7 +1248,7 @@ function startMp3(btn){
   var st = document.getElementById('mp3status');
   if(text.length < 20){ st.textContent = 'Nội dung quá ngắn.'; return; }
   btn.disabled = true; st.textContent = 'Đang tạo...';
-  fetch('/library/mp3', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:'title='+encodeURIComponent(title)+'&content='+encodeURIComponent(text)+'&provider='+encodeURIComponent(document.getElementById('mp3provider').value)+'&voice='+encodeURIComponent(document.getElementById('mp3voice').value)})
+  fetch('/library/mp3', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:'title='+encodeURIComponent(title)+'&content='+encodeURIComponent(text)+'&provider='+encodeURIComponent(document.getElementById('mp3provider').value)+'&voice='+encodeURIComponent(document.getElementById('mp3voice').value)+'&speed='+encodeURIComponent(document.getElementById('mp3speed').value)})
     .then(function(r){ return r.json(); })
     .then(function(j){
       if(!j.ok){ st.textContent = 'Lỗi: '+(j.error||'?'); btn.disabled = false; return; }
@@ -1368,6 +1379,7 @@ def render_library():
                  "placeholder='Dán văn bản cần đọc...'></textarea></p>"
                  "<p>Nhà cung cấp giọng: <select id='mp3provider' onchange='mp3FillVoices()'></select></p>"
                  "<p>Giọng đọc: <select id='mp3voice'></select></p>"
+                 "<p>Tốc độ đọc: <select id='mp3speed'><option value=''>Mặc định theo Cài đặt</option><option value='0.75'>0.75× — chậm rãi</option><option value='0.85'>0.85×</option><option value='1'>1× — bình thường</option><option value='1.15'>1.15×</option><option value='1.3'>1.3×</option><option value='1.5'>1.5× — nhanh</option></select></p>"
                  "<p><button type='button' class='abtn' onclick='startMp3(this)'>\U0001f399 Chuyển thành MP3</button> "
                  "<span id='mp3status'></span></p>"
                  "<audio id='mp3player' controls preload='none' style='display:none;width:100%;margin:6px 0'></audio>"
@@ -1929,13 +1941,14 @@ class Handler(BaseHTTPRequestHandler):
             title = form.get("title", "").strip()
             provider = form.get("provider", "").strip()
             voice = form.get("voice", "").strip()
+            speed = form.get("speed", "").strip()
             if len(content) < 20:
                 self.send_json({"ok": False, "error": "Noi dung qua ngan (toi thieu 20 ky tu)."})
                 return
             job_id = "mp3-" + secrets.token_hex(4)
             with MP3_LOCK:
                 MP3_JOBS[job_id] = {"state": "running", "done": 0, "total": 0, "file": "", "error": ""}
-            threading.Thread(target=_mp3_run, args=(job_id, title, content, provider, voice), daemon=True).start()
+            threading.Thread(target=_mp3_run, args=(job_id, title, content, provider, voice, speed), daemon=True).start()
             oplog("LIBRARY mp3 start: %s (%d ky tu)" % (title or job_id, len(content)))
             self.send_json({"ok": True, "job": job_id})
             return
