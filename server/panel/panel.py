@@ -802,7 +802,7 @@ html{color-scheme:dark}
 .mp3done .acts .dlbtn{flex:1}
 #mp3player{border-radius:10px;background:#171e2e;padding:6px;box-sizing:border-box}
 textarea{font-family:inherit;font-size:15px;line-height:1.55;border-radius:10px}
-textarea.bigtext{height:44vh;min-height:180px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+textarea.bigtext{height:62vh;min-height:240px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 .libcard h3{margin:4px 0 6px}
 @media (max-width:768px){
   .libtabs{display:grid;grid-template-columns:1fr 1fr;gap:8px}
@@ -1189,12 +1189,6 @@ def start_render(item_id):
 
 LIB_JS = """
 <script>
-document.addEventListener('focusin', function(e){
-  if(e.target && e.target.tagName === 'TEXTAREA'){
-    var el = e.target;
-    setTimeout(function(){ el.scrollIntoView({block:'center'}); }, 350);
-  }
-});
 function showLibTab(n){
   for(var i=0;i<4;i++){
     document.getElementById('libtab'+i).style.display = (i===n)?'block':'none';
