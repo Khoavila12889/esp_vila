@@ -104,6 +104,9 @@ TTS_VOICE_SUGGESTIONS = {
         "Thái Sơn", "Xuân Vĩnh", "Thanh Bình", "Ngọc Linh", "Đoan Trang", "Thục Đoan",
         "Minh Triết", "Mỹ Duyên", "Quỳnh Anh", "Đức Trí", "Kim Thanh", "Adam", "Quốc Tuấn",
     ],
+    "VietVoiceTTS": ["Nữ Bắc kể chuyện", "Nữ Bắc tin tức", "Nữ Bắc sách nói",
+                     "Nữ Nam kể chuyện", "Nữ Trung kể chuyện", "Nữ Bắc vui",
+                     "Nam Bắc tin tức", "Nam Nam kể chuyện"],
     "VieNeuCloud": [
         "Trâm Anh", "Nhật Phong", "Ngọc Lan", "Trung Dũng", "Thành Sen",
         "Bảo Long", "Bích Ngọc", "Kiều Linh", "Adam Nói", "Adam",
@@ -1052,7 +1055,7 @@ def _mp3_run(job_id, title, content, provider="", voice=""):
                 blk.get("api_url"), data=json.dumps(payload).encode("utf-8"),
                 headers={"Content-Type": "application/json",
                          "Authorization": "Bearer %s" % blk.get("api_key", "")})
-            with urllib.request.urlopen(req, timeout=90) as r:
+            with urllib.request.urlopen(req, timeout=900) as r:
                 audio = r.read()
             fn = "part-%03d.mp3" % i
             with open(os.path.join(work, fn), "wb") as f:
@@ -1138,7 +1141,7 @@ def _render_run(item_id):
                 blk.get("api_url"), data=json.dumps(payload).encode("utf-8"),
                 headers={"Content-Type": "application/json",
                          "Authorization": "Bearer %s" % blk.get("api_key", "")})
-            with urllib.request.urlopen(req, timeout=90) as r:
+            with urllib.request.urlopen(req, timeout=900) as r:
                 audio = r.read()
             tmpn = "chunk-%03d.tmp.mp3" % i
             tmp_local = "/tmp/panel-render-%s-%03d.mp3" % (item_id, i)
