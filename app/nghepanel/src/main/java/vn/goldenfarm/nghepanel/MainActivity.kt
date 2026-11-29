@@ -121,6 +121,33 @@ class MainActivity : Activity() {
             }
         }
 
+        web.webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onJsConfirm(
+                view: WebView, url: String, message: String,
+                result: android.webkit.JsResult
+            ): Boolean {
+                android.app.AlertDialog.Builder(this@MainActivity)
+                    .setMessage(message)
+                    .setPositiveButton("Đồng ý") { _, _ -> result.confirm() }
+                    .setNegativeButton("Huỷ") { _, _ -> result.cancel() }
+                    .setOnCancelListener { result.cancel() }
+                    .show()
+                return true
+            }
+
+            override fun onJsAlert(
+                view: WebView, url: String, message: String,
+                result: android.webkit.JsResult
+            ): Boolean {
+                android.app.AlertDialog.Builder(this@MainActivity)
+                    .setMessage(message)
+                    .setPositiveButton("OK") { _, _ -> result.confirm() }
+                    .setOnCancelListener { result.confirm() }
+                    .show()
+                return true
+            }
+        }
+
         web.setDownloadListener(DownloadListener { url, _, contentDisposition, mimeType, _ ->
             try {
                 val name = fileNameFrom(url, contentDisposition)

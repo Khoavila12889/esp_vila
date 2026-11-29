@@ -802,6 +802,15 @@ textarea{font-family:inherit;font-size:15px;line-height:1.55;border-radius:10px}
   .libtabs{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   .libtabs button{width:100%}
 }
+
+/* [GF-UI3] Chuan hoa tong the: bat ky o nhap nao cung theo chuan panel,
+   khong de phan tu nao tran khoi man hinh */
+body{overflow-x:clip}
+input:not([type=radio]):not([type=checkbox]){
+  background:#0d1322;color:#e8ecf3;border:1px solid #33456b;border-radius:8px;
+  padding:11px 12px;width:100%;box-sizing:border-box;font-size:15px;max-width:100%}
+select,textarea{max-width:100%}
+img,video,iframe{max-width:100%}
 """
 
 
@@ -1216,10 +1225,24 @@ function loadMp3List(){
     document.getElementById('mp3list').innerHTML = h;
   }).catch(function(e){});
 }
+function armBtn(btn){
+  if(btn.dataset.armed) return true;
+  btn.dataset.armed = '1';
+  btn.dataset.oldtext = btn.textContent;
+  btn.textContent = 'Xoá thật?';
+  btn.style.background = '#9b2c2c'; btn.style.color = '#fff'; btn.style.borderColor = '#9b2c2c';
+  setTimeout(function(){ delete btn.dataset.armed; btn.textContent = btn.dataset.oldtext || 'Xoá'; btn.style.background = ''; btn.style.color = ''; btn.style.borderColor = ''; }, 3500);
+  return false;
+}
 function delMp3(btn){
+  if(!armBtn(btn)) return;
   var name = btn.dataset.name;
-  if(!confirm('Xoá file MP3 này?')) return;
   fetch('/library/mp3/delete', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:'name='+encodeURIComponent(name)}).then(function(){ loadMp3List(); });
+}
+function armForm(f){
+  var b = f.querySelector('button[type=submit]');
+  if(b && !armBtn(b)) return false;
+  return true;
 }
 function startRender(btn){ var id = btn.dataset.item;
   btn.disabled = true; btn.textContent = '\u0110ang t\u1ea1o audio\u2026';
@@ -1260,7 +1283,7 @@ def render_library():
                 "<div class='libactions'>"
                 "<button class='abtn' onclick='toggleAudio(this,\"%s\")'>🔊 Audio</button>"
                 "<form method='post' action='/library/delete' style='display:inline' "
-                "onsubmit=\"return confirm('Xoá mẫu này?')\">"
+                "onsubmit=\"return armForm(this)\">"
                 "<input type='hidden' name='id' value='%s'>"
                 "<button class='abtn' type='submit'>Xoá</button></form></div>"
                 "<div class='audiobox' id='audio-%s' style='display:none'></div></div>"
@@ -1275,7 +1298,7 @@ def render_library():
         "<div id='libtab1' style='display:none'>"
         "<h2>Thêm bằng cách dán văn bản</h2>"
         "<form method='post' action='/library/add'>"
-        "<p>Tiêu đề: <input name='title' size='40' required> Loại: "
+        "<p>Tiêu đề: <input type='text' name='title' size='40' required> Loại: "
         "<select name='type'>%s</select></p>"
         "<p><textarea name='content' rows='12' style='width:98%%' required "
         "placeholder='Dán nguyên văn truyện / thơ / bài viết vào đây...'></textarea></p>"
@@ -1284,8 +1307,8 @@ def render_library():
         "<div id='libtab2' style='display:none'>"
         "<h2>Thêm bằng URL</h2>"
         "<form method='post' action='/library/import'>"
-        "<p>URL: <input name='url' size='60' required placeholder='https://...'></p>"
-        "<p>Tiêu đề (để trống = lấy tiêu đề trang): <input name='title' size='40'> Loại: "
+        "<p>URL: <input type='text' name='url' size='60' required placeholder='https://...'></p>"
+        "<p>Tiêu đề (để trống = lấy tiêu đề trang): <input type='text' name='title' size='40'> Loại: "
         "<select name='type'>%s</select></p>"
         "<p><button type='submit'>Tải về và thêm</button></p></form></div>" % options)
     parts.append("<div id='libtab3' style='display:none'>"
