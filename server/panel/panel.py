@@ -802,6 +802,7 @@ html{color-scheme:dark}
 .mp3done .acts .dlbtn{flex:1}
 #mp3player{border-radius:10px;background:#171e2e;padding:6px;box-sizing:border-box}
 textarea{font-family:inherit;font-size:15px;line-height:1.55;border-radius:10px}
+textarea.bigtext{height:44vh;min-height:180px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 .libcard h3{margin:4px 0 6px}
 @media (max-width:768px){
   .libtabs{display:grid;grid-template-columns:1fr 1fr;gap:8px}
@@ -1188,6 +1189,12 @@ def start_render(item_id):
 
 LIB_JS = """
 <script>
+document.addEventListener('focusin', function(e){
+  if(e.target && e.target.tagName === 'TEXTAREA'){
+    var el = e.target;
+    setTimeout(function(){ el.scrollIntoView({block:'center'}); }, 350);
+  }
+});
 function showLibTab(n){
   for(var i=0;i<4;i++){
     document.getElementById('libtab'+i).style.display = (i===n)?'block':'none';
@@ -1358,7 +1365,7 @@ def render_library():
         "<form method='post' action='/library/add'>"
         "<p>Tiêu đề: <input type='text' name='title' size='40' required> Loại: "
         "<select name='type'>%s</select></p>"
-        "<p><textarea name='content' rows='12' style='width:98%%' required "
+        "<p><textarea name='content' class='bigtext' rows='12' style='width:98%%' required "
         "placeholder='Dán nguyên văn truyện / thơ / bài viết vào đây...'></textarea></p>"
         "<p><button type='submit'>Thêm vào thư viện</button></p></form></div>" % options)
     parts.append(
@@ -1375,7 +1382,7 @@ def render_library():
                  "bằng giọng đang chọn, chạy ngầm, xong sẽ hiện link tải.</p>"
                  "<p>Tiêu đề (tên file): <input type='text' id='mp3title' size='40' "
                  "placeholder='vd: Thong bao hop phu huynh'></p>"
-                 "<p><textarea id='mp3text' rows='10' style='width:98%' "
+                 "<p><textarea id='mp3text' class='bigtext' rows='10' style='width:98%' "
                  "placeholder='Dán văn bản cần đọc...'></textarea></p>"
                  "<p>Nhà cung cấp giọng: <select id='mp3provider' onchange='mp3FillVoices()'></select></p>"
                  "<p>Giọng đọc: <select id='mp3voice'></select></p>"
