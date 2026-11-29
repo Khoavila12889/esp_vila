@@ -6,9 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.view.Gravity
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.URLUtil
@@ -35,10 +39,25 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // [GF-APK19] Khong dung edge-to-edge/insets nua:
-        // ban 1.7/1.8 lam mat thanh tab tren HyperOS. Chi to
-        // mau vung dieu huong bang mau thanh tab cho lien mach.
-        window.navigationBarColor = Color.parseColor("#0f2e1d")
+        // [GF-APK110] Edge-to-edge day du theo chuan Android 15: cua so
+        // tran canh, thanh he thong trong suot, TAT lop phu tuong phan
+        // (contrast scrim) — lop den ma he thong phu len vung cu chi.
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        }
+        window.navigationBarColor = Color.TRANSPARENT
+        window.statusBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -117,6 +136,23 @@ class MainActivity : Activity() {
         }
         bar.addView(pasteBtn)
         root.addView(bar)
+        // Dem tren cho thanh trang thai, dem duoi cua thanh tab bang
+        // chieu cao vung dieu huong: nen xanh phu toi tan day man hinh,
+        // nut bam nam tren vung cu chi.
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val topInset: Int
+            val navInset: Int
+            if (Build.VERSION.SDK_INT >= 30) {
+                topInset = insets.getInsets(WindowInsets.Type.statusBars()).top
+                navInset = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+            } else {
+                @Suppress("DEPRECATION") topInset = insets.systemWindowInsetTop
+                @Suppress("DEPRECATION") navInset = insets.systemWindowInsetBottom
+            }
+            root.setPadding(0, topInset, 0, 0)
+            bar.setPadding(0, 0, 0, navInset)
+            insets
+        }
         setContentView(root)
 
         with(web.settings) {
