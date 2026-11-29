@@ -83,8 +83,31 @@ LLM_BASE_OPTIONS = [
     ("https://api.goldenfarm.com.vn/v1", "Gateway 9Router (api.goldenfarm.com.vn)"),
 ]
 TTS_VOICE_SUGGESTIONS = {
-    "GoogleTTS": ["vi-VN-Neural2-A", "vi-VN-Wavenet-A", "vi-VN-Wavenet-C", "vi-VN-Standard-A"],
-    "VieNeuTTS": ["Mai Anh", "Ngọc Huyền", "Trúc Ly"],
+    "GoogleTTS": [
+        "vi-VN-Neural2-A", "vi-VN-Neural2-D",
+        "vi-VN-Wavenet-A", "vi-VN-Wavenet-B", "vi-VN-Wavenet-C", "vi-VN-Wavenet-D",
+        "vi-VN-Standard-A", "vi-VN-Standard-B", "vi-VN-Standard-C", "vi-VN-Standard-D",
+        "vi-VN-Chirp3-HD-Achernar", "vi-VN-Chirp3-HD-Achird", "vi-VN-Chirp3-HD-Algenib",
+        "vi-VN-Chirp3-HD-Algieba", "vi-VN-Chirp3-HD-Alnilam", "vi-VN-Chirp3-HD-Aoede",
+        "vi-VN-Chirp3-HD-Autonoe", "vi-VN-Chirp3-HD-Callirrhoe", "vi-VN-Chirp3-HD-Charon",
+        "vi-VN-Chirp3-HD-Despina", "vi-VN-Chirp3-HD-Enceladus", "vi-VN-Chirp3-HD-Erinome",
+        "vi-VN-Chirp3-HD-Fenrir", "vi-VN-Chirp3-HD-Gacrux", "vi-VN-Chirp3-HD-Iapetus",
+        "vi-VN-Chirp3-HD-Kore", "vi-VN-Chirp3-HD-Laomedeia", "vi-VN-Chirp3-HD-Leda",
+        "vi-VN-Chirp3-HD-Orus", "vi-VN-Chirp3-HD-Puck", "vi-VN-Chirp3-HD-Pulcherrima",
+        "vi-VN-Chirp3-HD-Rasalgethi", "vi-VN-Chirp3-HD-Sadachbia", "vi-VN-Chirp3-HD-Sadaltager",
+        "vi-VN-Chirp3-HD-Schedar", "vi-VN-Chirp3-HD-Sulafat", "vi-VN-Chirp3-HD-Umbriel",
+        "vi-VN-Chirp3-HD-Vindemiatrix", "vi-VN-Chirp3-HD-Zephyr", "vi-VN-Chirp3-HD-Zubenelgenubi",
+    ],
+    "VieNeuTTS": [
+        "Mai Anh", "Hải Đăng", "Trúc Ly", "Ngọc Huyền", "Adam bựa", "Thiện Minh",
+        "Thùy Dung", "Thiền Tâm Đức", "Quang Sơn", "Ngọc Trân", "Minh Đức", "Phạm Tuyên",
+        "Thái Sơn", "Xuân Vĩnh", "Thanh Bình", "Ngọc Linh", "Đoan Trang", "Thục Đoan",
+        "Minh Triết", "Mỹ Duyên", "Quỳnh Anh", "Đức Trí", "Kim Thanh", "Adam", "Quốc Tuấn",
+    ],
+    "VieNeuCloud": [
+        "Trâm Anh", "Nhật Phong", "Ngọc Lan", "Trung Dũng", "Thành Sen",
+        "Bảo Long", "Bích Ngọc", "Kiều Linh", "Adam Nói", "Adam",
+    ],
     "EdgeTTS": ["vi-VN-HoaiMyNeural", "vi-VN-NamMinhNeural"],
 }
 
