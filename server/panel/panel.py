@@ -1046,7 +1046,7 @@ def _mp3_run(job_id, title, content, provider="", voice=""):
         names = []
         for i, text in enumerate(chunks):
             payload = {"model": blk.get("model"), "input": text,
-                       "voice": blk.get("voice"), "response_format": "mp3"}
+                       "voice": blk.get("voice"), "response_format": (blk.get("format") or "mp3")}
             try:
                 payload["speed"] = float(blk.get("speed", 1))
             except Exception:
@@ -1132,7 +1132,7 @@ def _render_run(item_id):
                 upd(done=i + 1)
                 continue
             payload = {"model": blk.get("model"), "input": text,
-                       "voice": blk.get("voice"), "response_format": "mp3"}
+                       "voice": blk.get("voice"), "response_format": (blk.get("format") or "mp3")}
             try:
                 payload["speed"] = float(blk.get("speed", 1))
             except Exception:
