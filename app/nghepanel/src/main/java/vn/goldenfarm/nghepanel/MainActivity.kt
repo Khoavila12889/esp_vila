@@ -88,6 +88,19 @@ class MainActivity : Activity() {
             }
         }
         tabViews.forEach { bar.addView(it) }
+        val pasteBtn = TextView(this).apply {
+            text = "📋\nDán"
+            setTextColor(Color.WHITE)
+            textSize = 12.5f
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(9), dp(12), dp(8))
+            setBackgroundColor(Color.parseColor("#14532d"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT)
+            setOnClickListener { pasteFromClipboard() }
+        }
+        bar.addView(pasteBtn)
         root.addView(bar)
         setContentView(root)
 
@@ -190,6 +203,42 @@ class MainActivity : Activity() {
             web.loadUrl(PANEL_URL)
         } else {
             web.restoreState(savedInstanceState)
+        }
+    }
+
+    private fun pasteFromClipboard() {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE)
+            as android.content.ClipboardManager
+        val clip = cm.primaryClip
+        val text = if (clip != null && clip.itemCount > 0)
+            clip.getItemAt(0).coerceToText(this)?.toString() else null
+        if (text.isNullOrEmpty()) {
+            Toast.makeText(
+                this, "Clipboard đang trống — hãy copy văn bản trước",
+                Toast.LENGTH_LONG).show()
+            return
+        }
+        val js = "(function(){var el=document.activeElement;" +
+            "if(!el||(el.tagName!=='TEXTAREA'&&" +
+            "!(el.tagName==='INPUT'&&(el.type==='text'||el.type===''))))" +
+            "return 'nofield';" +
+            "var t=" + org.json.JSONObject.quote(text) + ";" +
+            "var s=el.selectionStart||0,e=el.selectionEnd||0;" +
+            "el.value=el.value.slice(0,s)+t+el.value.slice(e);" +
+            "var p=s+t.length;try{el.setSelectionRange(p,p);}catch(x){}" +
+            "el.dispatchEvent(new Event('input',{bubbles:true}));" +
+            "el.dispatchEvent(new Event('change',{bubbles:true}));" +
+            "return 'ok';})()"
+        web.evaluateJavascript(js) { r ->
+            if (r != null && r.contains("ok")) {
+                Toast.makeText(
+                    this, "Đã dán ${text.length} ký tự",
+                    Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(
+                    this, "Hãy chạm vào ô cần dán trước",
+                    Toast.LENGTH_LONG).show()
+            }
         }
     }
 
