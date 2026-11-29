@@ -76,6 +76,9 @@ class MainActivity : Activity() {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.parseColor("#0f2e1d"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT)
         }
         val labels = listOf("Cài đặt", "Thư viện", "Tạo MP3", "Trạng thái")
         val icons = listOf(
@@ -112,11 +115,10 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
             textSize = 12.5f
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(9), dp(12), dp(8))
+            setPadding(dp(2), dp(9), dp(2), dp(8))
             setBackgroundColor(Color.parseColor("#14532d"))
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT)
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { pasteFromClipboard() }
         }
         bar.addView(pasteBtn)
