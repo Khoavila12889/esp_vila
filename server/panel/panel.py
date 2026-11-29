@@ -858,6 +858,25 @@ textarea.promptbox{height:300px;overflow-y:auto;overscroll-behavior:contain;
   .card{padding:14px}
   .card table td:first-child{white-space:normal}
 }
+
+/* [GF-UI6] Chuan hoa CSS dung nguyen ly: box-sizing toan cuc,
+   flex duoc phep co nho hon noi dung (min-width:0), bang khoa cot.
+   Day la lop chuan — cac lop UI2-UI5 phia tren chi con vai tro mau sac. */
+*,*::before,*::after{box-sizing:border-box}
+.strip{min-width:0}
+.chip{max-width:100%;min-width:0}
+.chip .ctext{min-width:0;overflow-wrap:anywhere}
+.card table{table-layout:fixed}
+.card table td:first-child{width:34%}
+@media (max-width:768px){
+  .card table{table-layout:auto}
+  .card table td:first-child{width:auto}
+}
+
+/* [GF-UI7] Be tu dai bang thuoc tinh chuan hien dai overflow-wrap:anywhere.
+   word-break:break-word (UI5) da deprecated — WebView moi khong con
+   tuan thu nhat quan, do URL dai van tran. anywhere moi la cach chuan. */
+.card td,.card .small,.card p{overflow-wrap:anywhere}
 """
 
 
@@ -1598,11 +1617,11 @@ def render_main(data, banner=""):
     active_preset = detect_asr_preset(asr_blk)
     asr_disp = ASR_PRESETS[active_preset]["label"] if active_preset in ASR_PRESETS else asr_name
     parts.append("<div class='strip'>")
-    parts.append("<span class='chip'><span class='dot g'></span>Nghe (ASR): <b>%s</b></span>" % esc(asr_disp))
-    parts.append("<span class='chip'><span class='dot b'></span>Bộ não (LLM): <b>%s</b></span>" % esc(llm_model or llm_name))
-    parts.append("<span class='chip'><span class='dot p'></span>Giọng nói (TTS): <b>%s · %s</b></span>" % (esc(tts_name), esc(tts_blk.get("voice", ""))))
+    parts.append("<span class='chip'><span class='dot g'></span><span class='ctext'>Nghe (ASR): <b>%s</b></span></span>" % esc(asr_disp))
+    parts.append("<span class='chip'><span class='dot b'></span><span class='ctext'>Bộ não (LLM): <b>%s</b></span></span>" % esc(llm_model or llm_name))
+    parts.append("<span class='chip'><span class='dot p'></span><span class='ctext'>Giọng nói (TTS): <b>%s · %s</b></span></span>" % (esc(tts_name), esc(tts_blk.get("voice", ""))))
     search_disp = SEARCH_PRESETS[active_search]["label"] if active_search in SEARCH_PRESETS else str(ws_blk.get("provider", ""))
-    parts.append("<span class='chip'><span class='dot o'></span>Tìm kiếm: <b>%s</b></span>" % esc(search_disp))
+    parts.append("<span class='chip'><span class='dot o'></span><span class='ctext'>Tìm kiếm: <b>%s</b></span></span>" % esc(search_disp))
     parts.append("</div>")
 
     # ---- Trang thai
