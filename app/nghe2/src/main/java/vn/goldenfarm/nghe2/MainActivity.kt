@@ -13,8 +13,29 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
+import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RadialGradient
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.view.MotionEvent
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.LinearInterpolator
+import android.widget.ImageView
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
@@ -278,7 +299,7 @@ object AppLog {
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.6 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        log("=== APP START v1.8 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
     }
 
     fun log(msg: String) {
@@ -599,6 +620,49 @@ class NgheService : Service() {
 // MainActivity: client Xiaozhi "Nghe 2" - noi tren dien thoai, Nghe tra loi
 // ngay tren dien thoai, dung chung server voi board ESP32 (qua Tailscale).
 // ---------------------------------------------------------------------------
+object NgTheme {
+    val BG = Color.parseColor("#0a0f1e")
+    val BG2 = Color.parseColor("#0f1730")
+    val SURFACE = 0x0EFFFFFF
+    val BORDER = 0x1AFFFFFF
+    val TEXT = Color.parseColor("#eef2ff")
+    val MUTED = Color.parseColor("#94a3c4")
+    val GREEN = Color.parseColor("#22c55e")
+    val EMERALD = Color.parseColor("#10b981")
+    val CYAN = Color.parseColor("#06b6d4")
+    val BLUE = Color.parseColor("#3b82f6")
+    val VIOLET = Color.parseColor("#8b5cf6")
+    val PINK = Color.parseColor("#ec4899")
+    val AMBER = Color.parseColor("#f59e0b")
+    val RED = Color.parseColor("#ef4444")
+    val GRAY = Color.parseColor("#546e7a")
+    val AURORA = intArrayOf(GREEN, CYAN, VIOLET)
+
+    fun grad(colors: IntArray, radiusPx: Float) = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR, colors
+    ).apply { cornerRadius = radiusPx }
+
+    fun glass(radiusPx: Float, strokePx: Int) = GradientDrawable().apply {
+        setColor(SURFACE); cornerRadius = radiusPx; setStroke(strokePx, BORDER)
+    }
+
+    fun button(colors: IntArray, radiusPx: Float): Drawable =
+        RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), grad(colors, radiusPx), null)
+
+    fun ring(colors: IntArray) = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR, colors
+    ).apply { shape = GradientDrawable.OVAL }
+}
+
+fun View.pressable() = setOnTouchListener { v, e ->
+    when (e.actionMasked) {
+        MotionEvent.ACTION_DOWN -> v.animate().scaleX(.97f).scaleY(.97f).setDuration(120).start()
+        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+            v.animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+    }
+    false
+}
+
 class MainActivity : Activity() {
 
     companion object {
@@ -642,6 +706,8 @@ class MainActivity : Activity() {
     private val lockHandler = Handler(Looper.getMainLooper())
     private val releaseLocksRunnable = Runnable { releasePlaybackLocksNow() }
 
+    private lateinit var buffaloView: ImageView
+    private var buffaloAnim: AnimatorSet? = null
     private lateinit var statusView: TextView
     private lateinit var diagView: TextView
     private lateinit var transcriptView: TextView
@@ -829,42 +895,51 @@ class MainActivity : Activity() {
     private fun buildUi() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(Color.parseColor("#0B1F14"))
+        root.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(NgTheme.BG, NgTheme.BG2)
+        )
         root.setPadding(dp(16), dp(16), dp(16), dp(16))
 
         val header = LinearLayout(this)
         header.orientation = LinearLayout.HORIZONTAL
         header.gravity = Gravity.CENTER_VERTICAL
-        val title = TextView(this)
-        title.text = "🐮 Nghé 2"
-        title.textSize = 22f
-        title.setTextColor(Color.parseColor("#E8F5E9"))
-        title.gravity = Gravity.CENTER
-        header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(View(this), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         val gearBtn = Button(this)
         gearBtn.text = "⚙️"
         gearBtn.textSize = 17f
         gearBtn.isAllCaps = false
-        val gearBg = GradientDrawable()
-        gearBg.setColor(Color.parseColor("#1d3a26"))
-        gearBg.cornerRadius = dp(10).toFloat()
-        gearBtn.background = gearBg
+        gearBtn.background = NgTheme.glass(dp(10).toFloat(), 1)
+        gearBtn.pressable()
         gearBtn.setOnClickListener { showMicSettings() }
         header.addView(gearBtn, LinearLayout.LayoutParams(dp(52), dp(44)))
         root.addView(header)
 
+        buffaloView = ImageView(this)
+        try {
+            val bmp = BitmapFactory.decodeResource(resources, R.drawable.nghe_buffalo)
+            if (bmp != null) buffaloView.setImageBitmap(circleBitmap(bmp))
+        } catch (e: Exception) {
+            AppLog.log("UI buffalo load fail: ${e.message}")
+        }
+        buffaloView.setPadding(dp(4), dp(4), dp(4), dp(4))
+        buffaloView.background = NgTheme.ring(NgTheme.AURORA)
+        val buffaloLp = LinearLayout.LayoutParams(dp(136), dp(136))
+        buffaloLp.gravity = Gravity.CENTER_HORIZONTAL
+        buffaloLp.topMargin = dp(2)
+        root.addView(buffaloView, buffaloLp)
+
         statusView = TextView(this)
         statusView.text = "⚪ Chưa kết nối"
         statusView.textSize = 15f
-        statusView.setTextColor(Color.parseColor("#A5D6A7"))
+        statusView.setTextColor(NgTheme.TEXT)
         statusView.gravity = Gravity.CENTER
-        statusView.setPadding(0, dp(6), 0, 0)
+        statusView.setPadding(0, dp(8), 0, 0)
         root.addView(statusView)
 
         diagView = TextView(this)
         diagView.text = ""
         diagView.textSize = 11f
-        diagView.setTextColor(Color.parseColor("#6f9a76"))
+        diagView.setTextColor(NgTheme.MUTED)
         diagView.gravity = Gravity.CENTER
         root.addView(diagView)
 
@@ -875,13 +950,10 @@ class MainActivity : Activity() {
         scrollLp.topMargin = dp(12)
         transcriptView = TextView(this)
         transcriptView.textSize = 15f
-        transcriptView.setTextColor(Color.parseColor("#E8F5E9"))
+        transcriptView.setTextColor(NgTheme.TEXT)
         transcriptView.setLineSpacing(0f, 1.25f)
         transcriptView.setPadding(dp(10), dp(10), dp(10), dp(10))
-        val cardBg = GradientDrawable()
-        cardBg.setColor(Color.parseColor("#12291a"))
-        cardBg.cornerRadius = dp(12).toFloat()
-        transcriptView.background = cardBg
+        transcriptView.background = NgTheme.glass(dp(16).toFloat(), 1)
         scrollView.addView(transcriptView)
         root.addView(scrollView, scrollLp)
 
@@ -894,6 +966,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT, dp(84)
         )
         talkLp.topMargin = dp(12)
+        talkButton.pressable()
         talkButton.setOnClickListener { onTalkButton() }
         root.addView(talkButton, talkLp)
 
@@ -905,16 +978,13 @@ class MainActivity : Activity() {
         rowLp.topMargin = dp(10)
         inputField = EditText(this)
         inputField.hint = "hoặc gõ lệnh chữ…"
-        inputField.setHintTextColor(Color.parseColor("#7fae87"))
-        inputField.setTextColor(Color.parseColor("#E8F5E9"))
+        inputField.setHintTextColor(NgTheme.MUTED)
+        inputField.setTextColor(NgTheme.TEXT)
         inputField.textSize = 15f
         inputField.inputType = InputType.TYPE_CLASS_TEXT
         inputField.imeOptions = EditorInfo.IME_ACTION_SEND
         inputField.setSingleLine(true)
-        val inBg = GradientDrawable()
-        inBg.setColor(Color.parseColor("#12291a"))
-        inBg.cornerRadius = dp(10).toFloat()
-        inputField.background = inBg
+        inputField.background = NgTheme.glass(dp(12).toFloat(), 1)
         inputField.setPadding(dp(10), dp(8), dp(10), dp(8))
         inputField.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEND) {
@@ -927,10 +997,8 @@ class MainActivity : Activity() {
         sendBtn.text = "Gửi"
         sendBtn.isAllCaps = false
         sendBtn.setTextColor(Color.WHITE)
-        val sendBg = GradientDrawable()
-        sendBg.setColor(Color.parseColor("#2e5d3a"))
-        sendBg.cornerRadius = dp(10).toFloat()
-        sendBtn.background = sendBg
+        sendBtn.background = NgTheme.button(intArrayOf(NgTheme.GREEN, NgTheme.EMERALD), dp(12).toFloat())
+        sendBtn.pressable()
         sendBtn.setOnClickListener { sendTextCommand() }
         val sendLp = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
@@ -940,11 +1008,9 @@ class MainActivity : Activity() {
         val logBtn = Button(this)
         logBtn.text = "📋 Log"
         logBtn.isAllCaps = false
-        logBtn.setTextColor(Color.WHITE)
-        val logBg = GradientDrawable()
-        logBg.setColor(Color.parseColor("#37474F"))
-        logBg.cornerRadius = dp(10).toFloat()
-        logBtn.background = logBg
+        logBtn.setTextColor(NgTheme.TEXT)
+        logBtn.background = NgTheme.glass(dp(12).toFloat(), 1)
+        logBtn.pressable()
         logBtn.setOnClickListener {
             val txt = AppLog.readAll()
             try {
@@ -964,23 +1030,93 @@ class MainActivity : Activity() {
 
         setContentView(root)
         refreshUi()
+        startBuffaloAnim()
+    }
+
+    private fun circleBitmap(src: Bitmap): Bitmap {
+        val size = minOf(src.width, src.height)
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val rect = RectF(0f, 0f, size.toFloat(), size.toFloat())
+        canvas.drawOval(rect, paint)
+        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        val srcRect = Rect(
+            (src.width - size) / 2, (src.height - size) / 2,
+            (src.width + size) / 2, (src.height + size) / 2
+        )
+        canvas.drawBitmap(src, srcRect, rect, paint)
+        return out
+    }
+
+    private fun startBuffaloAnim() {
+        val scale = try {
+            Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        } catch (e: Exception) {
+            1f
+        }
+        if (scale == 0f) return
+        val bob = ObjectAnimator.ofFloat(buffaloView, "translationY", 0f, -7f, 0f).apply {
+            duration = 2600; repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+        val breatheX = ObjectAnimator.ofFloat(buffaloView, "scaleX", 1f, 1.03f, 1f).apply {
+            duration = 2600; repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+        val breatheY = ObjectAnimator.ofFloat(buffaloView, "scaleY", 1f, 1.03f, 1f).apply {
+            duration = 2600; repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+        val sway = ObjectAnimator.ofFloat(buffaloView, "rotation", -1.3f, 1.3f, -1.3f).apply {
+            duration = 3900; repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+        buffaloAnim = AnimatorSet().apply {
+            playTogether(bob, breatheX, breatheY, sway)
+            start()
+        }
     }
 
     private fun refreshUi() {
-        val (status, btnText, btnColor) = when (state) {
-            State.DISCONNECTED -> Triple("⚪ Mất kết nối — kiểm tra mạng rồi bấm nút dưới", "↻ Kết nối lại", "#37474F")
-            State.CONNECTING -> Triple("🟡 Đang kết nối server…", "🎙 Bấm để nói", "#37474F")
-            State.IDLE -> Triple("🟢 Đã kết nối • sẵn sàng", "🎙 Bấm để nói", "#1d7a3a")
-            State.LISTENING -> Triple("🔴 Đang nghe… nói xong bấm Gửi câu lệnh", "⏹ Gửi câu lệnh", "#c0392b")
-            State.SPEAKING -> Triple("🔊 Nghé đang nói…", "⏸ Dừng", "#8e6e00")
+        val (status, btnText, btnColors, ringColors) = when (state) {
+            State.DISCONNECTED -> Quad(
+                "⚪ Mất kết nối — kiểm tra mạng rồi bấm nút dưới", "↻ Kết nối lại",
+                intArrayOf(Color.parseColor("#455a64"), Color.parseColor("#263238")),
+                intArrayOf(NgTheme.GRAY, NgTheme.GRAY)
+            )
+            State.CONNECTING -> Quad(
+                "🟡 Đang kết nối server…", "🎙 Bấm để nói",
+                intArrayOf(NgTheme.AMBER, Color.parseColor("#d97706")),
+                intArrayOf(NgTheme.AMBER, NgTheme.AMBER)
+            )
+            State.IDLE -> Quad(
+                "🟢 Đã kết nối • sẵn sàng", "🎙 Bấm để nói",
+                NgTheme.AURORA, NgTheme.AURORA
+            )
+            State.LISTENING -> Quad(
+                "🔴 Đang nghe… nói xong bấm Gửi câu lệnh", "⏹ Gửi câu lệnh",
+                intArrayOf(NgTheme.PINK, NgTheme.RED),
+                intArrayOf(NgTheme.PINK, NgTheme.PINK)
+            )
+            State.SPEAKING -> Quad(
+                "🔊 Nghé đang nói…", "⏸ Dừng",
+                intArrayOf(NgTheme.CYAN, NgTheme.BLUE),
+                intArrayOf(NgTheme.CYAN, NgTheme.CYAN)
+            )
         }
         statusView.text = status
         talkButton.text = btnText
-        val bg = GradientDrawable()
-        bg.setColor(Color.parseColor(btnColor))
-        bg.cornerRadius = dp(16).toFloat()
-        talkButton.background = bg
+        talkButton.background = NgTheme.button(btnColors, dp(18).toFloat())
+        if (::buffaloView.isInitialized) {
+            buffaloView.background = NgTheme.ring(ringColors)
+        }
     }
+
+    private data class Quad(
+        val status: String, val btnText: String,
+        val btnColors: IntArray, val ringColors: IntArray
+    )
 
     private fun setState(s: State) {
         state = s

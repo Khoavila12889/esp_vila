@@ -1,0 +1,103 @@
+/* ============================================================
+   Nghe theme v2 — tokens + restyle of EXISTING panel classes.
+   Paste at the TOP of the CSS constant in panel.py (replaces the
+   old "Nen tang" .. "The (card)" .. "Nut bam" color rules; keep the
+   layout/mobile rules that follow). Pure CSS, no network assets.
+   ============================================================ */
+:root{
+  --ng-bg:#0a0f1e;--ng-bg-2:#0f1730;
+  --ng-surface:rgba(255,255,255,.055);--ng-surface-solid:#141c33;
+  --ng-border:rgba(255,255,255,.10);
+  --ng-text:#eef2ff;--ng-muted:#94a3c4;
+  --ng-green:#22c55e;--ng-emerald:#10b981;--ng-cyan:#06b6d4;--ng-blue:#3b82f6;
+  --ng-violet:#8b5cf6;--ng-pink:#ec4899;--ng-amber:#f59e0b;--ng-red:#ef4444;
+  --ng-aurora:linear-gradient(135deg,#22c55e 0%,#06b6d4 50%,#8b5cf6 100%);
+  --ng-r-in:10px;--ng-r-btn:14px;--ng-r-card:18px;
+  --ng-shadow:0 8px 24px rgba(0,0,0,.35);
+  --ng-ease:cubic-bezier(.2,.8,.2,1);--ng-fast:.15s;--ng-mid:.28s;--ng-slow:.6s;
+}
+*,*::before,*::after{box-sizing:border-box}
+html{color-scheme:dark;scroll-behavior:smooth}
+body{font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;margin:0;
+  color:var(--ng-text);overflow-x:clip;-webkit-tap-highlight-color:transparent;
+  background:
+    radial-gradient(900px 500px at -10% -10%,rgba(34,197,94,.16),transparent 60%),
+    radial-gradient(800px 500px at 110% 110%,rgba(139,92,246,.16),transparent 60%),
+    linear-gradient(180deg,var(--ng-bg),var(--ng-bg-2));
+  background-attachment:fixed;min-height:100vh}
+a{color:#7dd3fc}
+h1{font-size:22px;font-weight:800;margin:8px 0;
+  background:var(--ng-aurora);-webkit-background-clip:text;background-clip:text;color:transparent}
+h2{color:#c7d2fe}
+.small{color:var(--ng-muted)}
+.badge{background:rgba(139,92,246,.22);color:#ddd6fe;border-radius:999px;padding:2px 9px}
+
+/* Cards: glass + enter animation */
+.card{background:var(--ng-surface);border:1px solid var(--ng-border);
+  border-radius:var(--ng-r-card);box-shadow:var(--ng-shadow);
+  backdrop-filter:blur(14px) saturate(140%);-webkit-backdrop-filter:blur(14px) saturate(140%);
+  animation:ng-rise var(--ng-slow) var(--ng-ease) both}
+.card:nth-of-type(2){animation-delay:.05s}.card:nth-of-type(3){animation-delay:.1s}
+.card:nth-of-type(4){animation-delay:.15s}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  .card{background:var(--ng-surface-solid)}}
+.card h2::before{width:5px;background:var(--ng-aurora);border-radius:3px}
+
+/* Alerts with icon pop */
+.ok,.err,.warn{border-radius:12px;animation:ng-pop .35s var(--ng-ease) both}
+.ok{background:rgba(34,197,94,.14);border-color:rgba(34,197,94,.55)}
+.err{background:rgba(239,68,68,.14);border-color:rgba(239,68,68,.55);animation:ng-shake .4s both}
+.warn{background:rgba(245,158,11,.14);border-color:rgba(245,158,11,.55)}
+
+/* Chips + live dots */
+.chip{background:var(--ng-surface);border-color:var(--ng-border)}
+.dot{position:relative}
+.dot.g{background:var(--ng-green);box-shadow:0 0 0 0 rgba(34,197,94,.6);animation:ng-ping 2s infinite}
+.dot.b{background:var(--ng-blue)}.dot.p{background:var(--ng-violet)}.dot.o{background:var(--ng-amber)}
+
+/* Inputs */
+input:not([type=radio]):not([type=checkbox]),select,textarea{
+  background:rgba(2,6,23,.55);border:1px solid var(--ng-border);border-radius:var(--ng-r-in);
+  transition:border-color var(--ng-fast),box-shadow var(--ng-fast)}
+input:not([type=radio]):not([type=checkbox]):focus,select:focus,textarea:focus{
+  border-color:var(--ng-cyan);box-shadow:0 0 0 3px rgba(6,182,212,.22)}
+
+/* Buttons: vivid gradients + press feedback */
+.btn,.abtn,.dlbtn,.libtabs button{transition:transform var(--ng-fast) var(--ng-ease),
+  filter var(--ng-fast),box-shadow var(--ng-fast)}
+.btn:active,.abtn:active,.dlbtn:active,.libtabs button:active{transform:scale(.97)}
+.btn{background:linear-gradient(135deg,var(--ng-green),var(--ng-emerald));
+  border-radius:var(--ng-r-btn);box-shadow:0 6px 20px rgba(34,197,94,.35)}
+.btn.danger{background:linear-gradient(135deg,var(--ng-red),var(--ng-pink));
+  box-shadow:0 6px 20px rgba(239,68,68,.35)}
+.btn.gray{background:rgba(255,255,255,.08);box-shadow:none}
+.abtn{background:linear-gradient(135deg,var(--ng-blue),var(--ng-violet));border:0;color:#fff}
+.dlbtn{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.4)}
+.dlbtn.blue{background:rgba(59,130,246,.18);border-color:rgba(59,130,246,.45)}
+.dlbtn.del{background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.35)}
+.savebar{background:rgba(10,15,30,.72);border-color:var(--ng-border);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+
+/* Preset cards + library */
+.preset-card{background:rgba(2,6,23,.45);border-color:var(--ng-border);
+  transition:border-color var(--ng-fast),transform var(--ng-fast)}
+.preset-card:has(input:checked){border-color:var(--ng-green);
+  background:linear-gradient(135deg,rgba(34,197,94,.14),rgba(6,182,212,.10))}
+.libtabs{background:transparent}
+.libtabs button{background:var(--ng-surface);border-color:var(--ng-border)}
+.libtabs button.on{background:var(--ng-aurora);border-color:transparent;color:#fff;
+  box-shadow:0 6px 18px rgba(6,182,212,.3)}
+.libcard{background:var(--ng-surface);border-color:var(--ng-border);border-radius:14px;
+  animation:ng-rise .45s var(--ng-ease) both}
+.mp3done{background:linear-gradient(135deg,rgba(34,197,94,.16),rgba(6,182,212,.10));
+  border-color:rgba(34,197,94,.55);animation:ng-pop .4s var(--ng-ease) both}
+
+/* Keyframes used above (more in nghe-anim.css) */
+@keyframes ng-rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes ng-pop{0%{opacity:0;transform:scale(.92)}70%{transform:scale(1.02)}100%{opacity:1;transform:none}}
+@keyframes ng-shake{0%,100%{transform:none}20%,60%{transform:translateX(-6px)}40%,80%{transform:translateX(6px)}}
+@keyframes ng-ping{0%{box-shadow:0 0 0 0 rgba(34,197,94,.6)}80%,100%{box-shadow:0 0 0 9px rgba(34,197,94,0)}}
+
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;
+    transition-duration:.01ms!important;scroll-behavior:auto!important}}

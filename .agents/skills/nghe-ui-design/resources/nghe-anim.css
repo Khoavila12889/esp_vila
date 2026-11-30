@@ -1,0 +1,72 @@
+/* ============================================================
+   Nghe animated feedback icons — pure CSS, pair with the inline
+   SVG/HTML snippets in references/panel-snippets.md.
+   Class prefix: .ng-  (never collides with existing panel classes)
+   ============================================================ */
+
+/* ---- Status orb: one element, state via modifier class ---- */
+.ng-orb{--c:#22c55e;position:relative;width:56px;height:56px;border-radius:50%;
+  display:inline-grid;place-items:center;flex:none;color:#fff;
+  background:radial-gradient(circle at 30% 30%,color-mix(in srgb,var(--c) 70%,#fff),var(--c));
+  box-shadow:0 0 24px color-mix(in srgb,var(--c) 55%,transparent)}
+.ng-orb svg{width:26px;height:26px}
+.ng-orb.idle{--c:#22c55e;animation:ng-breathe 2.4s ease-in-out infinite}
+.ng-orb.listening{--c:#ec4899}
+.ng-orb.listening::before,.ng-orb.listening::after{content:'';position:absolute;inset:0;
+  border-radius:50%;border:2px solid var(--c);animation:ng-ring 1.2s ease-out infinite}
+.ng-orb.listening::after{animation-delay:.6s}
+.ng-orb.speaking{--c:#06b6d4;background:linear-gradient(135deg,#06b6d4,#8b5cf6)}
+.ng-orb.connecting{--c:#f59e0b;background:transparent;box-shadow:none;
+  border:4px solid rgba(245,158,11,.25);border-top-color:#f59e0b;animation:ng-spin 1s linear infinite}
+.ng-orb.error{--c:#ef4444;animation:ng-shake .4s both}
+/* fallback when color-mix unsupported (old WebView) */
+@supports not (background:color-mix(in srgb,red,blue)){
+  .ng-orb{background:var(--c);box-shadow:0 0 18px rgba(0,0,0,.4)}}
+
+/* ---- Equalizer (speaking / audio playing) ---- */
+.ng-eq{display:inline-flex;align-items:flex-end;gap:3px;height:22px}
+.ng-eq i{width:4px;height:100%;border-radius:2px;background:linear-gradient(#06b6d4,#8b5cf6);
+  transform-origin:bottom;animation:ng-bar .9s ease-in-out infinite}
+.ng-eq i:nth-child(2){animation-delay:.1s}.ng-eq i:nth-child(3){animation-delay:.2s}
+.ng-eq i:nth-child(4){animation-delay:.3s}.ng-eq i:nth-child(5){animation-delay:.4s}
+.ng-eq.paused i{animation-play-state:paused;transform:scaleY(.3)}
+
+/* ---- Checkmark draw (success) ---- */
+.ng-check{width:44px;height:44px}
+.ng-check circle{fill:none;stroke:#22c55e;stroke-width:3;stroke-dasharray:132;
+  stroke-dashoffset:132;animation:ng-draw .5s var(--ng-ease,ease) forwards}
+.ng-check path{fill:none;stroke:#22c55e;stroke-width:4;stroke-linecap:round;
+  stroke-linejoin:round;stroke-dasharray:40;stroke-dashoffset:40;
+  animation:ng-draw .35s .45s var(--ng-ease,ease) forwards}
+
+/* ---- Spinner inline (buttons while working) ---- */
+.ng-spin{display:inline-block;width:1em;height:1em;vertical-align:-.15em;border-radius:50%;
+  border:2px solid rgba(255,255,255,.35);border-top-color:#fff;animation:ng-spin .8s linear infinite}
+button[aria-busy=true]{pointer-events:none;filter:saturate(.8) brightness(.95)}
+
+/* ---- Progress with moving aurora stripe ---- */
+.ng-progress{height:8px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden}
+.ng-progress>b{display:block;height:100%;width:var(--p,0%);border-radius:inherit;
+  background:linear-gradient(90deg,#22c55e,#06b6d4,#8b5cf6,#22c55e);background-size:300% 100%;
+  animation:ng-flow 2s linear infinite;transition:width .3s}
+
+/* ---- Skeleton shimmer (lazy-loaded library audio) ---- */
+.ng-skel{border-radius:10px;min-height:16px;
+  background:linear-gradient(90deg,rgba(255,255,255,.06) 25%,rgba(255,255,255,.14) 50%,rgba(255,255,255,.06) 75%);
+  background-size:200% 100%;animation:ng-shimmer 1.3s infinite}
+
+/* ---- Toast ---- */
+.ng-toast{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:50;
+  display:flex;align-items:center;gap:10px;padding:12px 16px;border-radius:14px;
+  background:rgba(15,23,48,.92);border:1px solid rgba(255,255,255,.12);color:#eef2ff;
+  box-shadow:0 10px 30px rgba(0,0,0,.45);animation:ng-toast 2.6s var(--ng-ease,ease) both}
+
+@keyframes ng-breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.06)}}
+@keyframes ng-ring{from{transform:scale(1);opacity:.9}to{transform:scale(1.9);opacity:0}}
+@keyframes ng-spin{to{transform:rotate(360deg)}}
+@keyframes ng-bar{0%,100%{transform:scaleY(.3)}50%{transform:scaleY(1)}}
+@keyframes ng-draw{to{stroke-dashoffset:0}}
+@keyframes ng-flow{to{background-position:300% 0}}
+@keyframes ng-shimmer{to{background-position:-200% 0}}
+@keyframes ng-toast{0%{opacity:0;transform:translate(-50%,16px)}10%,85%{opacity:1;transform:translate(-50%,0)}100%{opacity:0;transform:translate(-50%,8px)}}
+@keyframes ng-shake{0%,100%{transform:none}20%,60%{transform:translateX(-6px)}40%,80%{transform:translateX(6px)}}
