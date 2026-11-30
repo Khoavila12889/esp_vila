@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Chi cho phep HTTP/WS thuong toi dung IP Tailscale cua VPS chua server
-     Xiaozhi. Moi dia chi khac bat buoc HTTPS. -->
+<!-- Chi cho phep HTTP/WS thuong toi VPS chua server Xiaozhi: IP public
+     (app dang dung) va IP Tailscale cu. Moi dia chi khac bat buoc HTTPS.
+     LUU Y: WsClient dung Socket tho nen khong bi config nay chan, nhung
+     HttpURLConnection (day log /diag) THI BI — thieu IP o day la log
+     khong bao gio toi duoc server (bai hoc v1.8.3). -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />
     <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">13.238.115.254</domain>
         <domain includeSubdomains="false">100.93.33.84</domain>
     </domain-config>
 </network-security-config>
