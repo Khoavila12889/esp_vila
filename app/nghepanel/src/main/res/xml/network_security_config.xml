@@ -4,6 +4,6 @@
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />
     <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">100.93.33.84</domain>
+        <domain includeSubdomains="false">13.238.115.254</domain>
     </domain-config>
 </network-security-config>

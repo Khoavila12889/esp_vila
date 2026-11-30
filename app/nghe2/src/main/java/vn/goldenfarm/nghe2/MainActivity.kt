@@ -278,7 +278,7 @@ object AppLog {
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.5 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        log("=== APP START v1.6 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
     }
 
     fun log(msg: String) {
@@ -602,7 +602,7 @@ class NgheService : Service() {
 class MainActivity : Activity() {
 
     companion object {
-        const val HOST = "100.93.33.84"
+        const val HOST = "13.238.115.254"
         const val PORT = 18000
         const val PATH = "/xiaozhi/v1/"
     }
@@ -672,7 +672,7 @@ class MainActivity : Activity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 8)
         }
-        appendTranscript("Mở app là app tự kết nối tới server Nghé qua Tailscale.\nBấm nút để nói, hoặc gõ lệnh chữ ở ô dưới.\n")
+        appendTranscript("Mở app là app tự kết nối tới server Nghé.\nBấm nút để nói, hoặc gõ lệnh chữ ở ô dưới.\n")
         connectAsync()
     }
 
@@ -968,7 +968,7 @@ class MainActivity : Activity() {
 
     private fun refreshUi() {
         val (status, btnText, btnColor) = when (state) {
-            State.DISCONNECTED -> Triple("⚪ Mất kết nối — kiểm tra Tailscale rồi bấm nút dưới", "↻ Kết nối lại", "#37474F")
+            State.DISCONNECTED -> Triple("⚪ Mất kết nối — kiểm tra mạng rồi bấm nút dưới", "↻ Kết nối lại", "#37474F")
             State.CONNECTING -> Triple("🟡 Đang kết nối server…", "🎙 Bấm để nói", "#37474F")
             State.IDLE -> Triple("🟢 Đã kết nối • sẵn sàng", "🎙 Bấm để nói", "#1d7a3a")
             State.LISTENING -> Triple("🔴 Đang nghe… nói xong bấm Gửi câu lệnh", "⏹ Gửi câu lệnh", "#c0392b")

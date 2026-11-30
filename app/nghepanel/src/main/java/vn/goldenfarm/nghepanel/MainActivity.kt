@@ -333,7 +333,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
-        const val PANEL_HOST = "100.93.33.84"
-        const val PANEL_URL = "http://100.93.33.84:18090/"
+        const val PANEL_HOST = "13.238.115.254"
+        const val PANEL_URL = "http://13.238.115.254:18090/"
     }
 }
