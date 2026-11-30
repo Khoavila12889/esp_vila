@@ -299,7 +299,7 @@ object AppLog {
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.8 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        log("=== APP START v1.8.1 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
     }
 
     fun log(msg: String) {
@@ -927,6 +927,16 @@ class MainActivity : Activity() {
         buffaloLp.gravity = Gravity.CENTER_HORIZONTAL
         buffaloLp.topMargin = dp(2)
         root.addView(buffaloView, buffaloLp)
+        // Ban phim mo -> cua so thu nho (adjustResize): nghe thu nho theo
+        // de moi nut van thay duoc, khong bi che.
+        root.viewTreeObserver.addOnGlobalLayoutListener {
+            val target = if (root.height < dp(600)) dp(84) else dp(136)
+            if (buffaloLp.height != target) {
+                buffaloLp.height = target
+                buffaloLp.width = target
+                buffaloView.layoutParams = buffaloLp
+            }
+        }
 
         statusView = TextView(this)
         statusView.text = "⚪ Chưa kết nối"
