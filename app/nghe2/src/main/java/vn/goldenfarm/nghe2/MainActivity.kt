@@ -312,7 +312,7 @@ class OpusEncoder(private val onPacket: (ByteArray) -> Unit) {
 
     fun start(): Boolean {
         return try {
-            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 16000, 1)
+            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 24000, 1)
             format.setInteger(MediaFormat.KEY_BIT_RATE, 32000)
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 8192)
             val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
@@ -1345,7 +1345,7 @@ class MainActivity : Activity() {
                 hello.put("transport", "websocket")
                 val ap = JSONObject()
                 ap.put("format", "opus")
-                ap.put("sample_rate", 16000)
+                ap.put("sample_rate", 24000)
                 ap.put("channels", 1)
                 ap.put("frame_duration", 60)
                 hello.put("audio_params", ap)
@@ -1385,7 +1385,7 @@ class MainActivity : Activity() {
                     sessionId = o.optString("session_id")
                     AppLog.log("HELLO session=$sessionId")
                     val ap = o.optJSONObject("audio_params")
-                    val sr = ap?.optInt("sample_rate", 16000) ?: 16000
+                    val sr = ap?.optInt("sample_rate", 24000) ?: 24000
                     val ch = ap?.optInt("channels", 1) ?: 1
                     initDecoder(sr, ch)
                     setState(State.IDLE)
@@ -1510,7 +1510,7 @@ class MainActivity : Activity() {
             }
             encoderOk = e.start()
             encoder = e
-            AppLog.log("ENC start ok=$encoderOk name=${e.codecName} rate=16000 ch=1 bitrate=32000")
+            AppLog.log("ENC start ok=$encoderOk name=${e.codecName} rate=24000 ch=1 bitrate=32000")
             if (!encoderOk) {
                 setDiag("Máy không có bộ mã hoá Opus cho micro — tạm dùng ô gõ chữ ở dưới")
             }
@@ -1541,7 +1541,7 @@ class MainActivity : Activity() {
         encPackets = 0
         encBytes = 0L
         val minBuf = AudioRecord.getMinBufferSize(
-            16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+            24000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
         )
         // Nguon uu tien lay tu Cai dat Mic (mac dinh VOICE_RECOGNITION —
         // nguon toi uu cho nhan dang, it bi xu ly chong on cua cuoc goi).
@@ -1555,7 +1555,7 @@ class MainActivity : Activity() {
         var usedSource = -1
         for (src in sources) {
             val r = AudioRecord(
-                src, 16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                src, 24000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
                 maxOf(minBuf, 3840)
             )
             if (r.state == AudioRecord.STATE_INITIALIZED) {
@@ -1575,7 +1575,7 @@ class MainActivity : Activity() {
             return
         }
         recorder = rec
-        AppLog.log("MIC start source=$usedSource (${sourceName(usedSource)}) rate=16000 ch=1 fmt=PCM16 userGain=$prefGain")
+        AppLog.log("MIC start source=$usedSource (${sourceName(usedSource)}) rate=24000 ch=1 fmt=PCM16 userGain=$prefGain")
         recording = true
         rec.startRecording()
         val t = Thread {
