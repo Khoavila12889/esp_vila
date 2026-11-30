@@ -19,6 +19,10 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaCodec
@@ -274,7 +278,7 @@ object AppLog {
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.4 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        log("=== APP START v1.5 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
     }
 
     fun log(msg: String) {
@@ -633,6 +637,10 @@ class MainActivity : Activity() {
     @Volatile private var testRunning = false
     private var audioManager: AudioManager? = null
     private var focusRequest: AudioFocusRequest? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private val lockHandler = Handler(Looper.getMainLooper())
+    private val releaseLocksRunnable = Runnable { releasePlaybackLocksNow() }
 
     private lateinit var statusView: TextView
     private lateinit var diagView: TextView
@@ -737,6 +745,74 @@ class MainActivity : Activity() {
             } else {
                 @Suppress("DEPRECATION")
                 am.abandonAudioFocus(null)
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    // Music-app recipe (Android Developers, "Play media in the background"):
+    // while streaming, hold a PARTIAL_WAKE_LOCK so the CPU does not suspend
+    // when the screen turns off, plus a WifiLock so the radio does not sleep.
+    // Without these the socket/decoder threads stall at screen-off and the
+    // server drops the session, which is exactly how reads used to die.
+    private fun acquirePlaybackLocks() {
+        lockHandler.removeCallbacks(releaseLocksRunnable)
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nghe2:playback").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wakeLock?.isHeld != true) {
+                wakeLock?.acquire()
+                AppLog.log("WAKELOCK acquired")
+            }
+        } catch (e: Exception) {
+            AppLog.log("WAKELOCK ERR: ${e.message}")
+        }
+        try {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= 29) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL
+                }
+                wifiLock = wm.createWifiLock(mode, "nghe2:stream").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLock?.isHeld != true) {
+                wifiLock?.acquire()
+                AppLog.log("WIFILOCK acquired")
+            }
+        } catch (e: Exception) {
+            AppLog.log("WIFILOCK ERR: ${e.message}")
+        }
+    }
+
+    private fun scheduleLocksRelease() {
+        // TTS stop fires per sentence during a library read; keep the locks
+        // through the short gaps between sentences.
+        lockHandler.removeCallbacks(releaseLocksRunnable)
+        lockHandler.postDelayed(releaseLocksRunnable, 20000)
+    }
+
+    private fun releasePlaybackLocksNow() {
+        lockHandler.removeCallbacks(releaseLocksRunnable)
+        try {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+                AppLog.log("WAKELOCK released")
+            }
+        } catch (e: Exception) {
+        }
+        try {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+                AppLog.log("WIFILOCK released")
             }
         } catch (e: Exception) {
         }
@@ -1247,6 +1323,7 @@ class MainActivity : Activity() {
                     onClosed = { reason ->
                         sessionId = null
                         AppLog.log("WS CLOSED: $reason")
+                        releasePlaybackLocksNow()
                         if (!destroyed) {
                             setState(State.DISCONNECTED)
                             appendTranscript("\n[Ngắt kết nối: $reason]\n")
@@ -1329,6 +1406,7 @@ class MainActivity : Activity() {
                         "start" -> {
                             AppLog.log("TTS START")
                             requestAudioFocus()
+                            acquirePlaybackLocks()
                             if (state == State.IDLE) setState(State.SPEAKING)
                         }
                         "sentence_start" -> {
@@ -1339,6 +1417,7 @@ class MainActivity : Activity() {
                             closeReply()
                             AppLog.log("TTS STOP framesIn=${decoder?.framesIn} decoded=${decoder?.framesDecoded} oversize=${decoder?.oversizeDrops}")
                             abandonAudioFocus()
+                            scheduleLocksRelease()
                             if (state == State.SPEAKING) setState(State.IDLE)
                         }
                     }
@@ -1608,6 +1687,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         destroyed = true
+        releasePlaybackLocksNow()
         recording = false
         testRunning = false
         try {
