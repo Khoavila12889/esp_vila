@@ -16,7 +16,9 @@ import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaCodec
@@ -272,7 +274,7 @@ object AppLog {
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.3 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        log("=== APP START v1.4 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
     }
 
     fun log(msg: String) {
@@ -570,7 +572,15 @@ class NgheService : Service() {
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .build()
             if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                val micOk = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+                if (micOk) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                try {
+                    startForeground(1, notif, types)
+                } catch (e: Exception) {
+                    startForeground(1, notif)
+                }
             } else {
                 startForeground(1, notif)
             }
@@ -621,6 +631,8 @@ class MainActivity : Activity() {
     private var prefSource = MediaRecorder.AudioSource.VOICE_RECOGNITION
     private var prefGain = 1.0f
     @Volatile private var testRunning = false
+    private var audioManager: AudioManager? = null
+    private var focusRequest: AudioFocusRequest? = null
 
     private lateinit var statusView: TextView
     private lateinit var diagView: TextView
@@ -670,6 +682,63 @@ class MainActivity : Activity() {
             AppLog.log("FGS start requested")
         } catch (e: Exception) {
             AppLog.log("FGS start FAIL: ${e.message}")
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Covers the case where mic permission was granted via system Settings
+        // (onCreate/onRequestPermissionsResult never see it): make sure the
+        // foreground service is actually running so playback survives backgrounding.
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            startNgheService()
+        }
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            AppLog.log("BATTERY ignoringOptimizations=" + pm.isIgnoringBatteryOptimizations(packageName))
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun requestAudioFocus() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            audioManager = am
+            if (Build.VERSION.SDK_INT >= 26) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener { change ->
+                        AppLog.log("AUDIOFOCUS change=$change")
+                    }
+                    .build()
+                focusRequest = req
+                val r = am.requestAudioFocus(req)
+                AppLog.log("AUDIOFOCUS request -> $r")
+            } else {
+                @Suppress("DEPRECATION")
+                val r = am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+                AppLog.log("AUDIOFOCUS request(legacy) -> $r")
+            }
+        } catch (e: Exception) {
+            AppLog.log("AUDIOFOCUS ERR: ${e.message}")
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        try {
+            val am = audioManager ?: return
+            if (Build.VERSION.SDK_INT >= 26) {
+                focusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        } catch (e: Exception) {
         }
     }
 
@@ -1259,6 +1328,7 @@ class MainActivity : Activity() {
                     when (o.optString("state")) {
                         "start" -> {
                             AppLog.log("TTS START")
+                            requestAudioFocus()
                             if (state == State.IDLE) setState(State.SPEAKING)
                         }
                         "sentence_start" -> {
@@ -1268,6 +1338,7 @@ class MainActivity : Activity() {
                         "stop" -> {
                             closeReply()
                             AppLog.log("TTS STOP framesIn=${decoder?.framesIn} decoded=${decoder?.framesDecoded} oversize=${decoder?.oversizeDrops}")
+                            abandonAudioFocus()
                             if (state == State.SPEAKING) setState(State.IDLE)
                         }
                     }
