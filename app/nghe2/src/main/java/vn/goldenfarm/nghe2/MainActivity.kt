@@ -365,8 +365,8 @@ object AppLog {
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.8.5 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
-        RemoteDiag.log("APP START v1.8.5 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
+        log("=== APP START v1.8.6 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        RemoteDiag.log("APP START v1.8.6 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
     }
 
     fun log(msg: String) {
@@ -993,8 +993,13 @@ class MainActivity : Activity() {
 
         val header = LinearLayout(this)
         header.orientation = LinearLayout.HORIZONTAL
-        header.gravity = Gravity.CENTER_VERTICAL
-        header.addView(View(this), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        // KHONG dung View tho lam spacer o day: View tho khi do voi
+        // AT_MOST se tra ve TOAN BO chieu cao duoc cap (getDefaultSize),
+        // lam thanh header phong len bang ca man hinh va day moi thu
+        // con lai ra ngoai — loi nay lam hong giao dien tu v1.8 toi
+        // 1.8.5. Day nut sang phai bang gravity END, va khoa cung chieu
+        // cao header khi addView de khong bao gio lap lai.
+        header.gravity = Gravity.CENTER_VERTICAL or Gravity.END
         val gearBtn = Button(this)
         gearBtn.text = "⚙️"
         gearBtn.textSize = 17f
@@ -1003,7 +1008,12 @@ class MainActivity : Activity() {
         gearBtn.pressable()
         gearBtn.setOnClickListener { showMicSettings() }
         header.addView(gearBtn, LinearLayout.LayoutParams(dp(52), dp(44)))
-        root.addView(header)
+        root.addView(
+            header,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(44)
+            )
+        )
 
         buffaloView = ImageView(this)
         try {
