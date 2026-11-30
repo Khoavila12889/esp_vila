@@ -515,7 +515,7 @@ class MainActivity : Activity() {
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(dp(22), dp(30), dp(22), dp(22))
         col.addView(label("🐮 Nghé Panel", 24f, Th.TEXT, true))
-        col.addView(label("Bản native v2.0.2 — quản trị bot Xiaozhi", 13f, Th.MUTED))
+        col.addView(label("Bản native v2.0.3 — quản trị bot Xiaozhi", 13f, Th.MUTED))
         col.addView(fieldLabel("Địa chỉ panel"))
         val urlIn = input("", api.base)
         col.addView(urlIn)

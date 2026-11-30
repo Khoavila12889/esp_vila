@@ -1,8 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="vn.goldenfarm.nghepanel"
-    android:versionCode="16"
-    android:versionName="2.0.2">
+    android:versionCode="17"
+    android:versionName="2.0.3">
+
+    <!-- Xem ghi chu uses-sdk trong manifest Nghe2: thieu dong nay app
+         bi Android chay o che do tuong thich man hinh co. -->
+    <uses-sdk
+        android:minSdkVersion="26"
+        android:targetSdkVersion="35" />
 
     <uses-permission android:name="android.permission.INTERNET" />
 

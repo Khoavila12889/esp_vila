@@ -1,8 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="vn.goldenfarm.nghe2"
-    android:versionCode="13"
-    android:versionName="1.8.4">
+    android:versionCode="14"
+    android:versionName="1.8.5">
+
+    <!-- BAT BUOC: thieu uses-sdk thi Android chay app o che do tuong
+         thich man hinh co (be mat 320px, density 1.0, phong to len) —
+         moi layout deu vo. Gradle tu chen dong nay, build thu cong
+         bang aapt2 thi phai tu khai. -->
+    <uses-sdk
+        android:minSdkVersion="26"
+        android:targetSdkVersion="35" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
