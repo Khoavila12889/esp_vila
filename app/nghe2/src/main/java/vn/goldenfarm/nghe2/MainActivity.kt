@@ -57,6 +57,7 @@ import android.text.InputType
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
@@ -76,8 +77,10 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.File
 import java.io.OutputStream
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.URL
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -294,13 +297,72 @@ fun isOpusHeadPacket(d: ByteArray): Boolean {
 // AppLog: log bao tri ghi ra file trong thu muc rieng cua app + Logcat.
 // Bam nut "Log" trong app de chep toan bo log gui di chan doan.
 // ---------------------------------------------------------------------------
+// [GF DIAG] Day log chan doan len panel server de doc tu xa khi app
+// chay tren may that — khong con doan mo qua anh chup man hinh.
+object RemoteDiag {
+    private const val ENDPOINT =
+        "http://13.238.115.254:18090/diag?k=nghe2diag-a0072d76a957f2ab"
+    private val queue = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
+    @Volatile
+    private var started = false
+
+    fun log(msg: String) {
+        if (queue.size > 300) return
+        queue.add(System.currentTimeMillis().toString() + " " + msg)
+        start()
+    }
+
+    @Synchronized
+    private fun start() {
+        if (started) return
+        started = true
+        val t = Thread {
+            while (true) {
+                try {
+                    val lines = mutableListOf<String>()
+                    while (true) {
+                        val l = queue.poll() ?: break
+                        lines.add(l)
+                    }
+                    if (lines.isNotEmpty()) post(lines.joinToString("\n"))
+                    Thread.sleep(1200)
+                } catch (e: Exception) {
+                    try {
+                        Thread.sleep(3000)
+                    } catch (x: Exception) {
+                    }
+                }
+            }
+        }
+        t.isDaemon = true
+        t.start()
+    }
+
+    private fun post(body: String) {
+        try {
+            val conn = URL(ENDPOINT).openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 5000
+            conn.readTimeout = 5000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "text/plain; charset=utf-8")
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            conn.responseCode
+            conn.disconnect()
+        } catch (e: Exception) {
+        }
+    }
+}
+
 object AppLog {
     @Volatile private var file: File? = null
     private val lock = Any()
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.8.2 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        log("=== APP START v1.8.3 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        RemoteDiag.log("APP START v1.8.3 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
     }
 
     fun log(msg: String) {
@@ -718,6 +780,30 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
+    // [GF DIAG] Dump toa do that cua tung lop giao dien len server.
+    private fun dumpGeom(root: View, tag: String) {
+        try {
+            val g = root as? ViewGroup ?: return
+            val sb = StringBuilder()
+            sb.append("GEOM ").append(tag)
+                .append(" rootH=").append(g.height)
+                .append(" rootW=").append(g.width)
+                .append(" padT=").append(g.paddingTop)
+                .append(" padB=").append(g.paddingBottom)
+            for (i in 0 until g.childCount) {
+                val c = g.getChildAt(i)
+                sb.append(" | [").append(i).append("] ")
+                    .append(c::class.simpleName)
+                    .append(" t=").append(c.top)
+                    .append(" b=").append(c.bottom)
+                    .append(" h=").append(c.height)
+                    .append(" vis=").append(c.visibility)
+            }
+            RemoteDiag.log(sb.toString())
+        } catch (e: Exception) {
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -933,6 +1019,7 @@ class MainActivity : Activity() {
         // con tac dung. Xu ly dung chuan moi: nghe WindowInsets —
         // ban phim mo thi nang day giao dien len bang chieu cao ban phim
         // va an con nghe de nut Noi + o go luon noi tren ban phim.
+        val lastInsets = intArrayOf(-1, -1, -1)
         root.setOnApplyWindowInsetsListener { v, insets ->
             val imeBottom: Int
             val topInset: Int
@@ -954,6 +1041,21 @@ class MainActivity : Activity() {
             )
             if (::buffaloView.isInitialized) {
                 buffaloView.visibility = if (kbOpen) View.GONE else View.VISIBLE
+            }
+            if (lastInsets[0] != imeBottom || lastInsets[1] != topInset ||
+                lastInsets[2] != barBottom
+            ) {
+                lastInsets[0] = imeBottom
+                lastInsets[1] = topInset
+                lastInsets[2] = barBottom
+                val dm = resources.displayMetrics
+                RemoteDiag.log(
+                    "INSETS ime=$imeBottom top=$topInset barBottom=$barBottom " +
+                        "kb=$kbOpen rootH=${v.height} rootW=${v.width} " +
+                        "padT=${v.paddingTop} padB=${v.paddingBottom} " +
+                        "density=${dm.density} disp=${dm.widthPixels}x${dm.heightPixels}"
+                )
+                v.postDelayed({ dumpGeom(v, "insets") }, 400)
             }
             insets
         }
@@ -1059,6 +1161,8 @@ class MainActivity : Activity() {
         root.addView(row, rowLp)
 
         setContentView(root)
+        root.postDelayed({ dumpGeom(root, "built") }, 800)
+        root.postDelayed({ dumpGeom(root, "built3s") }, 3000)
         refreshUi()
         startBuffaloAnim()
     }
