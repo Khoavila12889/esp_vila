@@ -2,10 +2,17 @@ package vn.goldenfarm.nghe2
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
@@ -15,7 +22,9 @@ import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.provider.Settings
 import android.text.InputType
 import android.util.Base64
@@ -23,10 +32,14 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
@@ -259,7 +272,7 @@ object AppLog {
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.2 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        log("=== APP START v1.3 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
     }
 
     fun log(msg: String) {
@@ -531,6 +544,44 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
 }
 
 // ---------------------------------------------------------------------------
+// NgheService: Foreground Service (type microphone, Android 14+) giu tien
+// trinh + ket noi song khi app xuong nen — doc truyen dai khong dut giua
+// chung khi chuyen app / tat man hinh.
+// ---------------------------------------------------------------------------
+class NgheService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(
+                    NotificationChannel("nghe2", "Nghé 2", NotificationManager.IMPORTANCE_LOW)
+                )
+            }
+            val builder = if (Build.VERSION.SDK_INT >= 26) {
+                Notification.Builder(this, "nghe2")
+            } else {
+                @Suppress("DEPRECATION") Notification.Builder(this)
+            }
+            val notif = builder
+                .setContentTitle("Nghé 2 đang chạy nền")
+                .setContentText("Giữ kết nối tới server Nghé")
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .build()
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(1, notif)
+            }
+        } catch (e: Exception) {
+            android.util.Log.d("Nghe2", "FGS onStartCommand FAIL: ${e.message}")
+        }
+        return START_STICKY
+    }
+}
+
+// ---------------------------------------------------------------------------
 // MainActivity: client Xiaozhi "Nghe 2" - noi tren dien thoai, Nghe tra loi
 // ngay tren dien thoai, dung chung server voi board ESP32 (qua Tailscale).
 // ---------------------------------------------------------------------------
@@ -563,6 +614,13 @@ class MainActivity : Activity() {
     private var micSumSq = 0.0
     private var micSamples = 0L
     private var micGain = 1.0f
+    private var micPcmBytes = 0L
+    private var encPackets = 0
+    private var encBytes = 0L
+    // Cai dat Mic (SharedPreferences): nguon thu + gain co dinh do nguoi dung chon
+    private var prefSource = MediaRecorder.AudioSource.VOICE_RECOGNITION
+    private var prefGain = 1.0f
+    @Volatile private var testRunning = false
 
     private lateinit var statusView: TextView
     private lateinit var diagView: TextView
@@ -578,11 +636,49 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         buildUi()
         AppLog.init(filesDir)
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        val sp = getSharedPreferences("nghe2_settings", Context.MODE_PRIVATE)
+        prefSource = sp.getInt("audio_source", MediaRecorder.AudioSource.VOICE_RECOGNITION)
+        prefGain = sp.getFloat("mic_gain", 1.0f)
+        AppLog.log("SETTINGS source=$prefSource (${sourceName(prefSource)}) gain=$prefGain")
+        val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        AppLog.log("PERM mic=" + if (micGranted) "GRANTED" else "DENIED")
+        if (!micGranted) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7)
+        } else {
+            startNgheService()
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 8)
         }
         appendTranscript("Mở app là app tự kết nối tới server Nghé qua Tailscale.\nBấm nút để nói, hoặc gõ lệnh chữ ở ô dưới.\n")
         connectAsync()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        AppLog.log("PERM result code=$requestCode granted=$granted")
+        if (requestCode == 7 && granted) startNgheService()
+    }
+
+    private fun startNgheService() {
+        try {
+            val i = Intent(this, NgheService::class.java)
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+            AppLog.log("FGS start requested")
+        } catch (e: Exception) {
+            AppLog.log("FGS start FAIL: ${e.message}")
+        }
+    }
+
+    private fun sourceName(src: Int): String = when (src) {
+        MediaRecorder.AudioSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
+        MediaRecorder.AudioSource.MIC -> "MIC"
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION -> "VOICE_COMMUNICATION"
+        MediaRecorder.AudioSource.UNPROCESSED -> "UNPROCESSED"
+        else -> "SRC_$src"
     }
 
     private fun buildUi() {
@@ -591,12 +687,26 @@ class MainActivity : Activity() {
         root.setBackgroundColor(Color.parseColor("#0B1F14"))
         root.setPadding(dp(16), dp(16), dp(16), dp(16))
 
+        val header = LinearLayout(this)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
         val title = TextView(this)
         title.text = "🐮 Nghé 2"
         title.textSize = 22f
         title.setTextColor(Color.parseColor("#E8F5E9"))
         title.gravity = Gravity.CENTER
-        root.addView(title)
+        header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val gearBtn = Button(this)
+        gearBtn.text = "⚙️"
+        gearBtn.textSize = 17f
+        gearBtn.isAllCaps = false
+        val gearBg = GradientDrawable()
+        gearBg.setColor(Color.parseColor("#1d3a26"))
+        gearBg.cornerRadius = dp(10).toFloat()
+        gearBtn.background = gearBg
+        gearBtn.setOnClickListener { showMicSettings() }
+        header.addView(gearBtn, LinearLayout.LayoutParams(dp(52), dp(44)))
+        root.addView(header)
 
         statusView = TextView(this)
         statusView.text = "⚪ Chưa kết nối"
@@ -767,6 +877,273 @@ class MainActivity : Activity() {
             replyOpen = false
             appendTranscript("\n")
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Cai dat Mic: chon AudioSource + Mic Gain (luu SharedPreferences),
+    // Test Mic xem muc am truc tiep + Nghe lai 3 giay kiem tra tieng tho.
+    // ------------------------------------------------------------------
+    private fun showMicSettings() {
+        if (state == State.LISTENING) {
+            Toast.makeText(this, "Đang nghe lệnh — bấm Gửi câu lệnh trước khi test mic", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val ctx = this
+        val layout = LinearLayout(ctx)
+        layout.orientation = LinearLayout.VERTICAL
+        layout.setPadding(dp(20), dp(14), dp(20), dp(6))
+
+        val srcLabel = TextView(ctx)
+        srcLabel.text = "Nguồn thu âm (AudioSource):"
+        layout.addView(srcLabel)
+        val srcValues = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.UNPROCESSED
+        )
+        val srcNames = arrayOf("VOICE_RECOGNITION", "MIC", "VOICE_COMMUNICATION", "UNPROCESSED")
+        val spinner = Spinner(ctx)
+        spinner.adapter = ArrayAdapter(ctx, android.R.layout.simple_spinner_dropdown_item, srcNames)
+        val curIdx = srcValues.indexOf(prefSource)
+        spinner.setSelection(if (curIdx >= 0) curIdx else 0)
+        layout.addView(spinner)
+
+        val gainLabel = TextView(ctx)
+        gainLabel.setPadding(0, dp(14), 0, 0)
+        layout.addView(gainLabel)
+        val seek = SeekBar(ctx)
+        seek.max = 350
+        seek.progress = ((prefGain - 0.5f) * 100).toInt().coerceIn(0, 350)
+        fun gainOf(p: Int) = 0.5f + p / 100f
+        gainLabel.text = "Độ khuếch đại mic (Mic Gain): ${"%.1f".format(gainOf(seek.progress))}x"
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                gainLabel.text = "Độ khuếch đại mic (Mic Gain): ${"%.1f".format(gainOf(p))}x"
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) { }
+            override fun onStopTrackingTouch(sb: SeekBar?) { }
+        })
+        layout.addView(seek)
+
+        val levelLabel = TextView(ctx)
+        levelLabel.text = "Mức âm test: -- dB"
+        levelLabel.setPadding(0, dp(14), 0, 0)
+        layout.addView(levelLabel)
+        val levelBar = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal)
+        levelBar.max = 60
+        levelBar.progress = 0
+        layout.addView(levelBar)
+
+        val btnRow = LinearLayout(ctx)
+        btnRow.orientation = LinearLayout.HORIZONTAL
+        btnRow.setPadding(0, dp(12), 0, 0)
+        val testBtn = Button(ctx)
+        testBtn.text = "▶ Test Mic"
+        testBtn.isAllCaps = false
+        val playBtn = Button(ctx)
+        playBtn.text = "🔊 Nghe lại (3s)"
+        playBtn.isAllCaps = false
+        btnRow.addView(testBtn)
+        btnRow.addView(playBtn)
+        layout.addView(btnRow)
+
+        val dialog = AlertDialog.Builder(ctx)
+            .setTitle("Cài đặt Mic")
+            .setView(layout)
+            .setPositiveButton("Lưu") { _, _ ->
+                val newSrc = srcValues[spinner.selectedItemPosition]
+                val newGain = gainOf(seek.progress)
+                prefSource = newSrc
+                prefGain = newGain
+                getSharedPreferences("nghe2_settings", Context.MODE_PRIVATE)
+                    .edit().putInt("audio_source", newSrc).putFloat("mic_gain", newGain).apply()
+                AppLog.log("SETTINGS saved source=$newSrc (${sourceName(newSrc)}) gain=$newGain")
+                Toast.makeText(ctx, "Đã lưu cài đặt mic", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Đóng", null)
+            .create()
+
+        testBtn.setOnClickListener {
+            if (testRunning) {
+                testRunning = false
+                testBtn.text = "▶ Test Mic"
+            } else {
+                testRunning = true
+                testBtn.text = "⏹ Dừng test"
+                runMicMeter(
+                    srcValues[spinner.selectedItemPosition], gainOf(seek.progress),
+                    levelBar, levelLabel, testBtn
+                )
+            }
+        }
+        playBtn.setOnClickListener {
+            if (testRunning) {
+                Toast.makeText(ctx, "Đang test — bấm Dừng test trước", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            playBtn.isEnabled = false
+            testBtn.isEnabled = false
+            recordAndPlay(srcValues[spinner.selectedItemPosition], gainOf(seek.progress), levelLabel) {
+                playBtn.isEnabled = true
+                testBtn.isEnabled = true
+            }
+        }
+        dialog.setOnDismissListener { testRunning = false }
+        dialog.show()
+    }
+
+    private fun runMicMeter(src: Int, gain: Float, bar: ProgressBar, label: TextView, btn: Button) {
+        val t = Thread {
+            var rec: AudioRecord? = null
+            try {
+                val minBuf = AudioRecord.getMinBufferSize(
+                    16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+                )
+                rec = AudioRecord(
+                    src, 16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBuf, 3840)
+                )
+                if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                    throw IllegalStateException("AudioRecord init fail src=${sourceName(src)}")
+                }
+                rec.startRecording()
+                AppLog.log("TEST MIC start src=$src (${sourceName(src)}) gain=$gain")
+                val buf = ByteArray(960)
+                while (testRunning) {
+                    val n = rec.read(buf, 0, buf.size)
+                    if (n <= 0) continue
+                    var sumSq = 0.0
+                    val cnt = n / 2
+                    for (i in 0 until cnt) {
+                        val v = (buf[2 * i].toInt() and 0xFF) or (buf[2 * i + 1].toInt() shl 8)
+                        val s = v.toShort().toInt() * gain
+                        sumSq += s * s
+                    }
+                    val rms = if (cnt > 0) Math.sqrt(sumSq / cnt) else 0.0
+                    val db = if (rms > 0) 20 * Math.log10(rms / 32768.0) else -60.0
+                    runOnUiThread {
+                        bar.progress = (db + 60).toInt().coerceIn(0, 60)
+                        label.text = "Mức âm test: ${"%.1f".format(db)} dB"
+                    }
+                }
+            } catch (e: Exception) {
+                AppLog.log("TEST MIC ERR: ${e.message}")
+                runOnUiThread {
+                    Toast.makeText(this, "Test mic lỗi: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                try {
+                    rec?.stop()
+                } catch (e: Exception) {
+                }
+                try {
+                    rec?.release()
+                } catch (e: Exception) {
+                }
+                testRunning = false
+                runOnUiThread { btn.text = "▶ Test Mic" }
+            }
+        }
+        t.isDaemon = true
+        t.start()
+    }
+
+    private fun recordAndPlay(src: Int, gain: Float, label: TextView, done: () -> Unit) {
+        val t = Thread {
+            var rec: AudioRecord? = null
+            var track: AudioTrack? = null
+            try {
+                val minBuf = AudioRecord.getMinBufferSize(
+                    16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+                )
+                rec = AudioRecord(
+                    src, 16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBuf, 3840)
+                )
+                if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                    throw IllegalStateException("AudioRecord init fail src=${sourceName(src)}")
+                }
+                rec.startRecording()
+                runOnUiThread { label.text = "Đang ghi thử 3 giây — nói gì đó đi…" }
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(960)
+                val deadline = System.currentTimeMillis() + 3000
+                while (System.currentTimeMillis() < deadline) {
+                    val n = rec.read(buf, 0, buf.size)
+                    if (n > 0) {
+                        val cnt = n / 2
+                        val chunk = ByteArray(cnt * 2)
+                        for (i in 0 until cnt) {
+                            val v = (buf[2 * i].toInt() and 0xFF) or (buf[2 * i + 1].toInt() shl 8)
+                            var s = (v.toShort().toInt() * gain).toInt()
+                            if (s > 32767) s = 32767
+                            if (s < -32768) s = -32768
+                            chunk[2 * i] = (s and 0xFF).toByte()
+                            chunk[2 * i + 1] = ((s ushr 8) and 0xFF).toByte()
+                        }
+                        out.write(chunk)
+                    }
+                }
+                try {
+                    rec.stop()
+                } catch (e: Exception) {
+                }
+                try {
+                    rec.release()
+                } catch (e: Exception) {
+                }
+                rec = null
+                val pcm = out.toByteArray()
+                AppLog.log("TEST REC src=$src (${sourceName(src)}) gain=$gain pcmBytes=${pcm.size}")
+                runOnUiThread { label.text = "Đang phát lại đoạn vừa ghi…" }
+                val minOut = AudioTrack.getMinBufferSize(
+                    16000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
+                )
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(16000)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(maxOf(minOut * 2, 8192))
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                track.play()
+                track.write(pcm, 0, pcm.size)
+                Thread.sleep((pcm.size / 32 + 400).toLong())
+                runOnUiThread { label.text = "Mức âm test: -- dB" }
+            } catch (e: Exception) {
+                AppLog.log("TEST PLAY ERR: ${e.message}")
+                runOnUiThread {
+                    Toast.makeText(this, "Nghe lại lỗi: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                try {
+                    rec?.release()
+                } catch (e: Exception) {
+                }
+                try {
+                    track?.stop()
+                } catch (e: Exception) {
+                }
+                try {
+                    track?.release()
+                } catch (e: Exception) {
+                }
+                runOnUiThread { done() }
+            }
+        }
+        t.isDaemon = true
+        t.start()
     }
 
     // ------------------------------------------------------------------
@@ -941,11 +1318,12 @@ class MainActivity : Activity() {
         val target = (0.12 * 32768) / Math.max(rms, 1.0)
         val clamped = target.coerceIn(1.0, 10.0)
         micGain += (clamped.toFloat() - micGain) * 0.15f
-        if (micGain <= 1.01f) return frame
+        val effGain = micGain * prefGain
+        if (Math.abs(effGain - 1.0f) < 0.01f) return frame
         val out = ByteArray(frame.size)
         for (i in 0 until n) {
             val v = (frame[2 * i].toInt() and 0xFF) or (frame[2 * i + 1].toInt() shl 8)
-            var s = (v.toShort().toInt() * micGain).toInt()
+            var s = (v.toShort().toInt() * effGain).toInt()
             if (s > 32767) s = 32767
             if (s < -32768) s = -32768
             out[2 * i] = (s and 0xFF).toByte()
@@ -957,7 +1335,7 @@ class MainActivity : Activity() {
     private fun micStatsLine(): String {
         val rmsDb = if (micSamples > 0) 20 * Math.log10(Math.sqrt(micSumSq / micSamples) / 32768.0) else -99.0
         val peakDb = if (micPeak > 0) 20 * Math.log10(micPeak / 32768.0) else -99.0
-        return "frames=$micFrames rmsDb=${"%.1f".format(rmsDb)} peakDb=${"%.1f".format(peakDb)} gain=${"%.2f".format(micGain)}"
+        return "frames=$micFrames rmsDb=${"%.1f".format(rmsDb)} peakDb=${"%.1f".format(peakDb)} gain=${"%.2f".format(micGain * prefGain)} (agc=${"%.2f".format(micGain)} x user=$prefGain)"
     }
 
     // ------------------------------------------------------------------
@@ -975,9 +1353,14 @@ class MainActivity : Activity() {
 
     private fun ensureEncoder(): Boolean {
         if (encoder == null) {
-            val e = OpusEncoder { packet -> if (uplinkOpen) ws?.sendBinary(packet) }
+            val e = OpusEncoder { packet ->
+                encPackets++
+                encBytes += packet.size
+                if (uplinkOpen) ws?.sendBinary(packet)
+            }
             encoderOk = e.start()
             encoder = e
+            AppLog.log("ENC start ok=$encoderOk name=${e.codecName} rate=16000 ch=1 bitrate=32000")
             if (!encoderOk) {
                 setDiag("Máy không có bộ mã hoá Opus cho micro — tạm dùng ô gõ chữ ở dưới")
             }
@@ -1004,16 +1387,20 @@ class MainActivity : Activity() {
         micSumSq = 0.0
         micSamples = 0L
         micGain = 1.0f
+        micPcmBytes = 0L
+        encPackets = 0
+        encBytes = 0L
         val minBuf = AudioRecord.getMinBufferSize(
             16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
         )
-        // VOICE_RECOGNITION (6) la nguon thu toi uu cho nhan dang giong noi,
-        // it bi xu ly chong on nhu VOICE_COMMUNICATION (7) cua cuoc goi.
+        // Nguon uu tien lay tu Cai dat Mic (mac dinh VOICE_RECOGNITION —
+        // nguon toi uu cho nhan dang, it bi xu ly chong on cua cuoc goi).
         val sources = intArrayOf(
+            prefSource,
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.MIC,
             MediaRecorder.AudioSource.VOICE_COMMUNICATION
-        )
+        ).distinct()
         var rec: AudioRecord? = null
         var usedSource = -1
         for (src in sources) {
@@ -1026,17 +1413,19 @@ class MainActivity : Activity() {
                 usedSource = src
                 break
             }
+            AppLog.log("MIC src FAIL: ${sourceName(src)} ($src)")
             try {
                 r.release()
             } catch (e: Exception) {
             }
         }
         if (rec == null) {
+            AppLog.log("MIC start FAIL: tat ca nguon thu deu loi")
             Toast.makeText(this, "Không mở được micro", Toast.LENGTH_SHORT).show()
             return
         }
         recorder = rec
-        AppLog.log("MIC start source=$usedSource (6=VOICE_RECOGNITION, 1=MIC, 7=VOICE_COMM)")
+        AppLog.log("MIC start source=$usedSource (${sourceName(usedSource)}) rate=16000 ch=1 fmt=PCM16 userGain=$prefGain")
         recording = true
         rec.startRecording()
         val t = Thread {
@@ -1046,9 +1435,11 @@ class MainActivity : Activity() {
                 val n = try {
                     rec.read(readBuf, 0, readBuf.size)
                 } catch (e: Exception) {
+                    AppLog.log("MIC READ ERR: ${e.message}")
                     break
                 }
                 if (n <= 0) continue
+                micPcmBytes += n
                 acc += readBuf.copyOf(n)
                 while (acc.size >= 1920) {
                     val frame = acc.copyOfRange(0, 1920)
@@ -1102,6 +1493,10 @@ class MainActivity : Activity() {
                 sendJson(stop)
                 uplinkOpen = false
                 AppLog.log("LISTEN STOP sent (delay 450ms) " + micStatsLine())
+                AppLog.log(
+                    "TX pcmBytes=$micPcmBytes opusPackets=$encPackets opusBytes=$encBytes avgPkt=" +
+                        if (encPackets > 0) (encBytes / encPackets).toString() else "0"
+                )
             }
         }
         t.isDaemon = true
@@ -1143,6 +1538,11 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         destroyed = true
         recording = false
+        testRunning = false
+        try {
+            stopService(Intent(this, NgheService::class.java))
+        } catch (e: Exception) {
+        }
         try {
             recorder?.release()
         } catch (e: Exception) {
