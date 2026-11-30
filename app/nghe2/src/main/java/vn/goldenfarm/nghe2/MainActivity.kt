@@ -57,6 +57,7 @@ import android.text.InputType
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
@@ -299,7 +300,7 @@ object AppLog {
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.8.1 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        log("=== APP START v1.8.2 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
     }
 
     fun log(msg: String) {
@@ -927,15 +928,34 @@ class MainActivity : Activity() {
         buffaloLp.gravity = Gravity.CENTER_HORIZONTAL
         buffaloLp.topMargin = dp(2)
         root.addView(buffaloView, buffaloLp)
-        // Ban phim mo -> cua so thu nho (adjustResize): nghe thu nho theo
-        // de moi nut van thay duoc, khong bi che.
-        root.viewTreeObserver.addOnGlobalLayoutListener {
-            val target = if (root.height < dp(600)) dp(84) else dp(136)
-            if (buffaloLp.height != target) {
-                buffaloLp.height = target
-                buffaloLp.width = target
-                buffaloView.layoutParams = buffaloLp
+        // Android 15 ep app ve tran vien (edge-to-edge): ban phim DE LEN
+        // giao dien chu khong day cua so nhu truoc, adjustResize khong
+        // con tac dung. Xu ly dung chuan moi: nghe WindowInsets —
+        // ban phim mo thi nang day giao dien len bang chieu cao ban phim
+        // va an con nghe de nut Noi + o go luon noi tren ban phim.
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val imeBottom: Int
+            val topInset: Int
+            val barBottom: Int
+            if (Build.VERSION.SDK_INT >= 30) {
+                imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom
+                val bars = insets.getInsets(WindowInsets.Type.systemBars())
+                topInset = bars.top
+                barBottom = bars.bottom
+            } else {
+                imeBottom = insets.systemWindowInsetBottom
+                topInset = insets.systemWindowInsetTop
+                barBottom = 0
             }
+            val kbOpen = imeBottom > dp(80)
+            v.setPadding(
+                dp(16), dp(16) + topInset, dp(16),
+                dp(16) + maxOf(barBottom, imeBottom)
+            )
+            if (::buffaloView.isInitialized) {
+                buffaloView.visibility = if (kbOpen) View.GONE else View.VISIBLE
+            }
+            insets
         }
 
         statusView = TextView(this)
