@@ -1,0 +1,943 @@
+package vn.goldenfarm.nghe2
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaCodec
+import android.media.MediaFormat
+import android.media.MediaRecorder
+import android.os.Bundle
+import android.provider.Settings
+import android.text.InputType
+import android.util.Base64
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.UUID
+import java.util.concurrent.LinkedBlockingQueue
+
+// ---------------------------------------------------------------------------
+// WsClient: WebSocket RFC6455 toi gian tren java.net.Socket (khong dung
+// thu vien ngoai vi build tay khong co Gradle). Client frame bat buoc mask.
+// ---------------------------------------------------------------------------
+class WsClient(
+    private val onText: (String) -> Unit,
+    private val onBinary: (ByteArray) -> Unit,
+    private val onClosed: (String) -> Unit
+) {
+    private var socket: Socket? = null
+    private var out: OutputStream? = null
+    @Volatile private var running = false
+    private val sendLock = Object()
+    private val rnd = SecureRandom()
+
+    fun connect(host: String, port: Int, path: String, headers: Map<String, String>) {
+        val s = Socket()
+        s.connect(InetSocketAddress(host, port), 12000)
+        socket = s
+        val input = s.getInputStream()
+        val output = s.getOutputStream()
+        out = output
+        val keyBytes = ByteArray(16)
+        rnd.nextBytes(keyBytes)
+        val key = Base64.encodeToString(keyBytes, Base64.NO_WRAP)
+        val sb = StringBuilder()
+        sb.append("GET ").append(path).append(" HTTP/1.1\r\n")
+        sb.append("Host: ").append(host).append(":").append(port).append("\r\n")
+        sb.append("Upgrade: websocket\r\n")
+        sb.append("Connection: Upgrade\r\n")
+        sb.append("Sec-WebSocket-Key: ").append(key).append("\r\n")
+        sb.append("Sec-WebSocket-Version: 13\r\n")
+        for ((k, v) in headers) sb.append(k).append(": ").append(v).append("\r\n")
+        sb.append("\r\n")
+        output.write(sb.toString().toByteArray(Charsets.US_ASCII))
+        output.flush()
+        val pat = intArrayOf(13, 10, 13, 10)
+        val head = StringBuilder()
+        var matched = 0
+        while (true) {
+            val b = input.read()
+            if (b < 0) throw IOException("Server đóng kết nối khi bắt tay")
+            head.append(b.toChar())
+            matched = if (b == pat[matched]) matched + 1 else if (b == 13) 1 else 0
+            if (matched == 4) break
+            if (head.length > 16384) throw IOException("Header phản hồi quá dài")
+        }
+        val statusLine = head.toString().lineSequence().firstOrNull() ?: ""
+        if (!statusLine.contains("101")) throw IOException("Bắt tay WebSocket thất bại: $statusLine")
+        running = true
+        val t = Thread { readLoop(input) }
+        t.isDaemon = true
+        t.start()
+    }
+
+    private fun readN(input: InputStream, n: Int): ByteArray {
+        val buf = ByteArray(n)
+        var off = 0
+        while (off < n) {
+            val r = input.read(buf, off, n - off)
+            if (r < 0) throw IOException("EOF")
+            off += r
+        }
+        return buf
+    }
+
+    private fun readLoop(input: InputStream) {
+        var fragOpcode = -1
+        val fragBuf = ByteArrayOutputStream()
+        try {
+            while (running) {
+                val b0 = input.read()
+                if (b0 < 0) break
+                val b1 = input.read()
+                if (b1 < 0) break
+                val fin = b0 and 0x80 != 0
+                val opcode = b0 and 0x0F
+                val masked = b1 and 0x80 != 0
+                var len = (b1 and 0x7F).toLong()
+                if (len == 126L) {
+                    val e = readN(input, 2)
+                    len = ((e[0].toInt() and 0xFF) shl 8 or (e[1].toInt() and 0xFF)).toLong()
+                } else if (len == 127L) {
+                    val e = readN(input, 8)
+                    len = 0
+                    for (bb in e) len = (len shl 8) or (bb.toInt() and 0xFF).toLong()
+                }
+                if (len > 4_000_000L) throw IOException("Frame quá lớn")
+                val maskKey = if (masked) readN(input, 4) else null
+                val payload = readN(input, len.toInt())
+                if (maskKey != null) {
+                    for (i in payload.indices) {
+                        payload[i] = (payload[i].toInt() xor maskKey[i % 4].toInt()).toByte()
+                    }
+                }
+                when (opcode) {
+                    0, 1, 2 -> {
+                        if (opcode != 0) {
+                            fragOpcode = opcode
+                            fragBuf.reset()
+                        }
+                        fragBuf.write(payload)
+                        if (fin) {
+                            val data = fragBuf.toByteArray()
+                            fragBuf.reset()
+                            if (fragOpcode == 1) onText(String(data, Charsets.UTF_8))
+                            else if (fragOpcode == 2) onBinary(data)
+                            fragOpcode = -1
+                        }
+                    }
+                    8 -> {
+                        onClosed("Server đóng kết nối")
+                        return
+                    }
+                    9 -> sendFrame(10, payload)
+                    else -> { }
+                }
+            }
+        } catch (e: Exception) {
+            if (running) onClosed("Lỗi đọc dữ liệu: ${e.message}")
+            return
+        }
+        if (running) onClosed("Kết nối bị ngắt")
+    }
+
+    fun sendText(text: String) = sendFrame(1, text.toByteArray(Charsets.UTF_8))
+
+    fun sendBinary(data: ByteArray) = sendFrame(2, data)
+
+    fun sendFrame(opcode: Int, payload: ByteArray) {
+        val o = out ?: return
+        try {
+            val mask = ByteArray(4)
+            rnd.nextBytes(mask)
+            val head = ByteArrayOutputStream()
+            head.write(0x80 or opcode)
+            val len = payload.size
+            when {
+                len < 126 -> head.write(0x80 or len)
+                len < 65536 -> {
+                    head.write(0x80 or 126)
+                    head.write(len ushr 8)
+                    head.write(len)
+                }
+                else -> {
+                    head.write(0x80 or 127)
+                    for (i in 7 downTo 0) head.write((len.toLong() ushr (8 * i)).toInt())
+                }
+            }
+            head.write(mask)
+            val masked = ByteArray(payload.size) { i -> (payload[i].toInt() xor mask[i % 4].toInt()).toByte() }
+            synchronized(sendLock) {
+                o.write(head.toByteArray())
+                o.write(masked)
+                o.flush()
+            }
+        } catch (e: Exception) {
+            // Ben nhan dong se bao loi qua onClosed
+        }
+    }
+
+    fun close() {
+        running = false
+        try {
+            socket?.close()
+        } catch (e: Exception) {
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Opus qua MediaCodec cua Android (khong can libopus/JNI).
+// ---------------------------------------------------------------------------
+fun buildOpusHead(sampleRate: Int, channels: Int): ByteArray {
+    val b = ByteArrayOutputStream()
+    b.write("OpusHead".toByteArray(Charsets.US_ASCII))
+    b.write(1)
+    b.write(channels)
+    b.write(0)
+    b.write(0)
+    b.write(sampleRate and 0xFF)
+    b.write(sampleRate ushr 8 and 0xFF)
+    b.write(sampleRate ushr 16 and 0xFF)
+    b.write(sampleRate ushr 24 and 0xFF)
+    b.write(0)
+    b.write(0)
+    b.write(0)
+    return b.toByteArray()
+}
+
+fun longLe(v: Long): ByteArray {
+    val b = ByteArray(8)
+    for (i in 0..7) b[i] = (v ushr (8 * i)).toByte()
+    return b
+}
+
+fun isOpusHeadPacket(d: ByteArray): Boolean {
+    if (d.size < 8) return false
+    val magic = "OpusHead"
+    for (i in 0..7) if (d[i] != magic[i].code.toByte()) return false
+    return true
+}
+
+class OpusEncoder(private val onPacket: (ByteArray) -> Unit) {
+    private var codec: MediaCodec? = null
+    @Volatile var running = false
+    val pcmQueue = LinkedBlockingQueue<ByteArray>()
+    var codecName: String = ""
+
+    fun start(): Boolean {
+        return try {
+            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 16000, 1)
+            format.setInteger(MediaFormat.KEY_BIT_RATE, 24000)
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 8192)
+            val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+            codecName = c.name
+            c.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            c.start()
+            codec = c
+            running = true
+            val t = Thread { loop(c) }
+            t.isDaemon = true
+            t.start()
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun loop(c: MediaCodec) {
+        val info = MediaCodec.BufferInfo()
+        while (running) {
+            try {
+                val inIdx = c.dequeueInputBuffer(5000)
+                if (inIdx >= 0) {
+                    val buf = c.getInputBuffer(inIdx)
+                    if (buf != null) {
+                        buf.clear()
+                        val chunk = pcmQueue.poll()
+                        var n = 0
+                        if (chunk != null) {
+                            n = minOf(chunk.size, buf.remaining())
+                            buf.put(chunk, 0, n)
+                            if (n < chunk.size) pcmQueue.offer(chunk.copyOfRange(n, chunk.size))
+                        }
+                        c.queueInputBuffer(inIdx, 0, n, System.nanoTime() / 1000, 0)
+                    }
+                }
+                var outIdx = c.dequeueOutputBuffer(info, 5000)
+                while (outIdx >= 0) {
+                    val ob = c.getOutputBuffer(outIdx)
+                    if (ob != null && info.size > 0) {
+                        val data = ByteArray(info.size)
+                        ob.position(info.offset)
+                        ob.limit(info.offset + info.size)
+                        ob.get(data)
+                        if (!isOpusHeadPacket(data)) onPacket(data)
+                    }
+                    c.releaseOutputBuffer(outIdx, false)
+                    outIdx = c.dequeueOutputBuffer(info, 0)
+                }
+            } catch (e: Exception) {
+                if (!running) break
+            }
+        }
+    }
+
+    fun stop() {
+        running = false
+        try {
+            codec?.stop()
+        } catch (e: Exception) {
+        }
+        try {
+            codec?.release()
+        } catch (e: Exception) {
+        }
+        codec = null
+    }
+}
+
+class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
+    private var codec: MediaCodec? = null
+    private var track: AudioTrack? = null
+    @Volatile var running = false
+    val packetQueue = LinkedBlockingQueue<ByteArray>()
+    var codecName: String = ""
+
+    fun start(): Boolean {
+        return try {
+            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, sampleRate, channels)
+            format.setByteBuffer("csd-0", ByteBuffer.wrap(buildOpusHead(sampleRate, channels)))
+            format.setByteBuffer("csd-1", ByteBuffer.wrap(longLe(0)))
+            format.setByteBuffer("csd-2", ByteBuffer.wrap(longLe(80000000L)))
+            val c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+            codecName = c.name
+            c.configure(format, null, null, 0)
+            c.start()
+            codec = c
+            val minBuf = AudioTrack.getMinBufferSize(
+                sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
+            )
+            val t = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(maxOf(minBuf * 4, 8192))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            t.play()
+            track = t
+            running = true
+            val th = Thread { loop(c, t) }
+            th.isDaemon = true
+            th.start()
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun loop(c: MediaCodec, t: AudioTrack) {
+        val info = MediaCodec.BufferInfo()
+        while (running) {
+            try {
+                val inIdx = c.dequeueInputBuffer(5000)
+                if (inIdx >= 0) {
+                    val buf = c.getInputBuffer(inIdx)
+                    if (buf != null) {
+                        buf.clear()
+                        val pkt = packetQueue.poll()
+                        var n = 0
+                        if (pkt != null) {
+                            n = minOf(pkt.size, buf.remaining())
+                            buf.put(pkt, 0, n)
+                        }
+                        c.queueInputBuffer(inIdx, 0, n, System.nanoTime() / 1000, 0)
+                    }
+                }
+                var outIdx = c.dequeueOutputBuffer(info, 5000)
+                while (outIdx >= 0) {
+                    val ob = c.getOutputBuffer(outIdx)
+                    if (ob != null && info.size > 0) {
+                        val data = ByteArray(info.size)
+                        ob.position(info.offset)
+                        ob.limit(info.offset + info.size)
+                        ob.get(data)
+                        try {
+                            t.write(data, 0, data.size)
+                        } catch (e: Exception) {
+                        }
+                    }
+                    c.releaseOutputBuffer(outIdx, false)
+                    outIdx = c.dequeueOutputBuffer(info, 0)
+                }
+            } catch (e: Exception) {
+                if (!running) break
+            }
+        }
+    }
+
+    fun flushPlayback() {
+        packetQueue.clear()
+        try {
+            track?.pause()
+            track?.flush()
+            track?.play()
+        } catch (e: Exception) {
+        }
+    }
+
+    fun stop() {
+        running = false
+        try {
+            codec?.stop()
+        } catch (e: Exception) {
+        }
+        try {
+            codec?.release()
+        } catch (e: Exception) {
+        }
+        codec = null
+        try {
+            track?.stop()
+        } catch (e: Exception) {
+        }
+        try {
+            track?.release()
+        } catch (e: Exception) {
+        }
+        track = null
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MainActivity: client Xiaozhi "Nghe 2" - noi tren dien thoai, Nghe tra loi
+// ngay tren dien thoai, dung chung server voi board ESP32 (qua Tailscale).
+// ---------------------------------------------------------------------------
+class MainActivity : Activity() {
+
+    companion object {
+        const val HOST = "100.93.33.84"
+        const val PORT = 18000
+        const val PATH = "/xiaozhi/v1/"
+    }
+
+    enum class State { DISCONNECTED, CONNECTING, IDLE, LISTENING, SPEAKING }
+
+    @Volatile private var state = State.DISCONNECTED
+    @Volatile private var destroyed = false
+    @Volatile private var reconnectScheduled = false
+    private var ws: WsClient? = null
+    @Volatile private var sessionId: String? = null
+    private var encoder: OpusEncoder? = null
+    private var decoder: OpusDecoder? = null
+    private var encoderOk = false
+    private var decoderOk = false
+    private var recorder: AudioRecord? = null
+    @Volatile private var recording = false
+    private var replyOpen = false
+
+    private lateinit var statusView: TextView
+    private lateinit var diagView: TextView
+    private lateinit var transcriptView: TextView
+    private lateinit var scrollView: ScrollView
+    private lateinit var talkButton: Button
+    private lateinit var inputField: EditText
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        buildUi()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7)
+        }
+        appendTranscript("Mở app là app tự kết nối tới server Nghé qua Tailscale.\nBấm nút để nói, hoặc gõ lệnh chữ ở ô dưới.\n")
+        connectAsync()
+    }
+
+    private fun buildUi() {
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(Color.parseColor("#0B1F14"))
+        root.setPadding(dp(16), dp(16), dp(16), dp(16))
+
+        val title = TextView(this)
+        title.text = "🐮 Nghé 2"
+        title.textSize = 22f
+        title.setTextColor(Color.parseColor("#E8F5E9"))
+        title.gravity = Gravity.CENTER
+        root.addView(title)
+
+        statusView = TextView(this)
+        statusView.text = "⚪ Chưa kết nối"
+        statusView.textSize = 15f
+        statusView.setTextColor(Color.parseColor("#A5D6A7"))
+        statusView.gravity = Gravity.CENTER
+        statusView.setPadding(0, dp(6), 0, 0)
+        root.addView(statusView)
+
+        diagView = TextView(this)
+        diagView.text = ""
+        diagView.textSize = 11f
+        diagView.setTextColor(Color.parseColor("#6f9a76"))
+        diagView.gravity = Gravity.CENTER
+        root.addView(diagView)
+
+        scrollView = ScrollView(this)
+        val scrollLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+        )
+        scrollLp.topMargin = dp(12)
+        transcriptView = TextView(this)
+        transcriptView.textSize = 15f
+        transcriptView.setTextColor(Color.parseColor("#E8F5E9"))
+        transcriptView.setLineSpacing(0f, 1.25f)
+        transcriptView.setPadding(dp(10), dp(10), dp(10), dp(10))
+        val cardBg = GradientDrawable()
+        cardBg.setColor(Color.parseColor("#12291a"))
+        cardBg.cornerRadius = dp(12).toFloat()
+        transcriptView.background = cardBg
+        scrollView.addView(transcriptView)
+        root.addView(scrollView, scrollLp)
+
+        talkButton = Button(this)
+        talkButton.text = "🎙 Bấm để nói"
+        talkButton.textSize = 19f
+        talkButton.setTextColor(Color.WHITE)
+        talkButton.isAllCaps = false
+        val talkLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(84)
+        )
+        talkLp.topMargin = dp(12)
+        talkButton.setOnClickListener { onTalkButton() }
+        root.addView(talkButton, talkLp)
+
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        val rowLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        rowLp.topMargin = dp(10)
+        inputField = EditText(this)
+        inputField.hint = "hoặc gõ lệnh chữ…"
+        inputField.setHintTextColor(Color.parseColor("#7fae87"))
+        inputField.setTextColor(Color.parseColor("#E8F5E9"))
+        inputField.textSize = 15f
+        inputField.inputType = InputType.TYPE_CLASS_TEXT
+        inputField.imeOptions = EditorInfo.IME_ACTION_SEND
+        inputField.setSingleLine(true)
+        val inBg = GradientDrawable()
+        inBg.setColor(Color.parseColor("#12291a"))
+        inBg.cornerRadius = dp(10).toFloat()
+        inputField.background = inBg
+        inputField.setPadding(dp(10), dp(8), dp(10), dp(8))
+        inputField.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND) {
+                sendTextCommand()
+                true
+            } else false
+        }
+        row.addView(inputField, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val sendBtn = Button(this)
+        sendBtn.text = "Gửi"
+        sendBtn.isAllCaps = false
+        sendBtn.setTextColor(Color.WHITE)
+        val sendBg = GradientDrawable()
+        sendBg.setColor(Color.parseColor("#2e5d3a"))
+        sendBg.cornerRadius = dp(10).toFloat()
+        sendBtn.background = sendBg
+        sendBtn.setOnClickListener { sendTextCommand() }
+        val sendLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        sendLp.leftMargin = dp(8)
+        row.addView(sendBtn, sendLp)
+        root.addView(row, rowLp)
+
+        setContentView(root)
+        refreshUi()
+    }
+
+    private fun refreshUi() {
+        val (status, btnText, btnColor) = when (state) {
+            State.DISCONNECTED -> Triple("⚪ Mất kết nối — kiểm tra Tailscale rồi bấm nút dưới", "↻ Kết nối lại", "#37474F")
+            State.CONNECTING -> Triple("🟡 Đang kết nối server…", "🎙 Bấm để nói", "#37474F")
+            State.IDLE -> Triple("🟢 Đã kết nối • sẵn sàng", "🎙 Bấm để nói", "#1d7a3a")
+            State.LISTENING -> Triple("🔴 Đang nghe… nói xong bấm Gửi câu lệnh", "⏹ Gửi câu lệnh", "#c0392b")
+            State.SPEAKING -> Triple("🔊 Nghé đang nói…", "⏸ Dừng", "#8e6e00")
+        }
+        statusView.text = status
+        talkButton.text = btnText
+        val bg = GradientDrawable()
+        bg.setColor(Color.parseColor(btnColor))
+        bg.cornerRadius = dp(16).toFloat()
+        talkButton.background = bg
+    }
+
+    private fun setState(s: State) {
+        state = s
+        runOnUiThread { refreshUi() }
+    }
+
+    private fun setDiag(text: String) {
+        runOnUiThread { diagView.text = text }
+    }
+
+    private fun appendTranscript(text: String) {
+        runOnUiThread {
+            if (transcriptView.text.length > 20000) {
+                transcriptView.text = transcriptView.text.subSequence(10000, transcriptView.text.length)
+            }
+            transcriptView.append(text)
+            scrollView.post { scrollView.fullScroll(View.FOCUS_DOWN) }
+        }
+    }
+
+    private fun appendUserLine(text: String) {
+        replyOpen = false
+        appendTranscript("\n🗣 Anh: $text\n")
+    }
+
+    private fun appendReplySentence(text: String) {
+        runOnUiThread {
+            if (!replyOpen) {
+                transcriptView.append("🐮 Nghé: ")
+                replyOpen = true
+            }
+            transcriptView.append(text + " ")
+            scrollView.post { scrollView.fullScroll(View.FOCUS_DOWN) }
+        }
+    }
+
+    private fun closeReply() {
+        if (replyOpen) {
+            replyOpen = false
+            appendTranscript("\n")
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Ket noi WebSocket + hello
+    // ------------------------------------------------------------------
+    private fun deviceId(): String {
+        val aid = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "nghe2-phone"
+        val digest = MessageDigest.getInstance("SHA-256").digest(aid.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder("02")
+        for (i in 1..5) sb.append(":%02x".format(digest[i].toInt() and 0xFF))
+        return sb.toString()
+    }
+
+    private fun clientId(): String {
+        val prefs = getSharedPreferences("nghe2", Context.MODE_PRIVATE)
+        var id = prefs.getString("client_id", null)
+        if (id == null) {
+            id = UUID.randomUUID().toString()
+            prefs.edit().putString("client_id", id).apply()
+        }
+        return id
+    }
+
+    private fun connectAsync() {
+        if (state == State.CONNECTING || state == State.IDLE || state == State.LISTENING || state == State.SPEAKING) return
+        setState(State.CONNECTING)
+        val t = Thread {
+            try {
+                val client = WsClient(
+                    onText = { handleText(it) },
+                    onBinary = { data -> decoder?.packetQueue?.offer(data) },
+                    onClosed = { reason ->
+                        sessionId = null
+                        if (!destroyed) {
+                            setState(State.DISCONNECTED)
+                            appendTranscript("\n[Ngắt kết nối: $reason]\n")
+                            scheduleReconnect()
+                        }
+                    }
+                )
+                ws = client
+                val headers = mapOf(
+                    "Device-Id" to deviceId(),
+                    "Client-Id" to clientId(),
+                    "Protocol-Version" to "1"
+                )
+                client.connect(HOST, PORT, PATH, headers)
+                val hello = JSONObject()
+                hello.put("type", "hello")
+                hello.put("version", 1)
+                hello.put("features", JSONObject().put("mcp", false))
+                hello.put("transport", "websocket")
+                val ap = JSONObject()
+                ap.put("format", "opus")
+                ap.put("sample_rate", 16000)
+                ap.put("channels", 1)
+                ap.put("frame_duration", 60)
+                hello.put("audio_params", ap)
+                client.sendText(hello.toString())
+            } catch (e: Exception) {
+                if (!destroyed) {
+                    setState(State.DISCONNECTED)
+                    appendTranscript("\n[Không nối được server: ${e.message}]\n")
+                    scheduleReconnect()
+                }
+            }
+        }
+        t.isDaemon = true
+        t.start()
+    }
+
+    private fun scheduleReconnect() {
+        synchronized(this) {
+            if (reconnectScheduled || destroyed) return
+            reconnectScheduled = true
+        }
+        val t = Thread {
+            Thread.sleep(3000)
+            synchronized(this) { reconnectScheduled = false }
+            if (!destroyed && state == State.DISCONNECTED) connectAsync()
+        }
+        t.isDaemon = true
+        t.start()
+    }
+
+    private fun handleText(msg: String) {
+        try {
+            val o = JSONObject(msg)
+            when (o.optString("type")) {
+                "hello" -> {
+                    sessionId = o.optString("session_id")
+                    val ap = o.optJSONObject("audio_params")
+                    val sr = ap?.optInt("sample_rate", 16000) ?: 16000
+                    val ch = ap?.optInt("channels", 1) ?: 1
+                    initDecoder(sr, ch)
+                    setState(State.IDLE)
+                }
+                "stt" -> {
+                    val text = o.optString("text")
+                    if (text.isNotBlank()) appendUserLine(text)
+                }
+                "tts" -> {
+                    when (o.optString("state")) {
+                        "start" -> if (state == State.IDLE) setState(State.SPEAKING)
+                        "sentence_start" -> {
+                            val text = o.optString("text")
+                            if (text.isNotBlank()) appendReplySentence(text)
+                        }
+                        "stop" -> {
+                            closeReply()
+                            if (state == State.SPEAKING) setState(State.IDLE)
+                        }
+                    }
+                }
+                else -> { }
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun initDecoder(sampleRate: Int, channels: Int) {
+        if (decoder == null) {
+            val d = OpusDecoder(sampleRate, channels)
+            decoderOk = d.start()
+            decoder = d
+            setDiag(
+                "Opus nghe: " + (if (decoderOk) "OK (${d.codecName})" else "KHÔNG DÙNG ĐƯỢC") +
+                    " • $sampleRate Hz"
+            )
+        }
+    }
+
+    private fun sendJson(o: JSONObject) {
+        try {
+            ws?.sendText(o.toString())
+        } catch (e: Exception) {
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Noi bang giong (bam de noi, che do manual)
+    // ------------------------------------------------------------------
+    private fun onTalkButton() {
+        when (state) {
+            State.IDLE -> startListening()
+            State.LISTENING -> stopListening()
+            State.SPEAKING -> abortSpeaking()
+            State.DISCONNECTED -> connectAsync()
+            State.CONNECTING -> { }
+        }
+    }
+
+    private fun ensureEncoder(): Boolean {
+        if (encoder == null) {
+            val e = OpusEncoder { packet -> ws?.sendBinary(packet) }
+            encoderOk = e.start()
+            encoder = e
+            if (!encoderOk) {
+                setDiag("Máy không có bộ mã hoá Opus cho micro — tạm dùng ô gõ chữ ở dưới")
+            }
+        }
+        return encoderOk
+    }
+
+    private fun startListening() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7)
+            Toast.makeText(this, "Cần quyền micro để ra lệnh bằng giọng nói", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!ensureEncoder()) {
+            Toast.makeText(this, "Máy thiếu bộ mã hoá Opus — hãy gõ lệnh chữ", Toast.LENGTH_LONG).show()
+            return
+        }
+        val sid = sessionId ?: return
+        val enc = encoder ?: return
+        val start = JSONObject()
+        start.put("session_id", sid)
+        start.put("type", "listen")
+        start.put("state", "start")
+        start.put("mode", "manual")
+        sendJson(start)
+        val minBuf = AudioRecord.getMinBufferSize(
+            16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+        )
+        var rec = AudioRecord(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+            maxOf(minBuf, 3840)
+        )
+        if (rec.state != AudioRecord.STATE_INITIALIZED) {
+            try {
+                rec.release()
+            } catch (e: Exception) {
+            }
+            rec = AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBuf, 3840)
+            )
+        }
+        if (rec.state != AudioRecord.STATE_INITIALIZED) {
+            Toast.makeText(this, "Không mở được micro", Toast.LENGTH_SHORT).show()
+            return
+        }
+        recorder = rec
+        recording = true
+        rec.startRecording()
+        val t = Thread {
+            val buf = ByteArray(1920)
+            while (recording) {
+                val n = try {
+                    rec.read(buf, 0, buf.size)
+                } catch (e: Exception) {
+                    break
+                }
+                if (n > 0) enc.pcmQueue.offer(buf.copyOf(n))
+                else if (!recording) break
+            }
+        }
+        t.isDaemon = true
+        t.start()
+        setState(State.LISTENING)
+    }
+
+    private fun stopListening() {
+        recording = false
+        try {
+            recorder?.stop()
+        } catch (e: Exception) {
+        }
+        try {
+            recorder?.release()
+        } catch (e: Exception) {
+        }
+        recorder = null
+        val sid = sessionId ?: return
+        val stop = JSONObject()
+        stop.put("session_id", sid)
+        stop.put("type", "listen")
+        stop.put("state", "stop")
+        sendJson(stop)
+        setState(State.IDLE)
+        runOnUiThread { statusView.text = "🟡 Đang xử lý…" }
+    }
+
+    private fun abortSpeaking() {
+        val o = JSONObject()
+        sessionId?.let { o.put("session_id", it) }
+        o.put("type", "abort")
+        sendJson(o)
+        decoder?.flushPlayback()
+        closeReply()
+        setState(State.IDLE)
+    }
+
+    // ------------------------------------------------------------------
+    // Len chu (listen detect) - duong di da probe chung minh chay tot
+    // ------------------------------------------------------------------
+    private fun sendTextCommand() {
+        val text = inputField.text.toString().trim()
+        if (text.isEmpty()) return
+        if (state != State.IDLE && state != State.SPEAKING) {
+            Toast.makeText(this, "Chưa kết nối được server", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (state == State.SPEAKING) abortSpeaking()
+        val sid = sessionId ?: return
+        val o = JSONObject()
+        o.put("session_id", sid)
+        o.put("type", "listen")
+        o.put("state", "detect")
+        o.put("text", text)
+        sendJson(o)
+        appendUserLine(text)
+        inputField.text.clear()
+    }
+
+    override fun onDestroy() {
+        destroyed = true
+        recording = false
+        try {
+            recorder?.release()
+        } catch (e: Exception) {
+        }
+        encoder?.stop()
+        decoder?.stop()
+        ws?.close()
+        super.onDestroy()
+    }
+}
