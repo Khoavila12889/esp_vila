@@ -2,6 +2,8 @@ package vn.goldenfarm.nghe2
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -31,12 +33,16 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.File
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
 
@@ -243,6 +249,42 @@ fun isOpusHeadPacket(d: ByteArray): Boolean {
     return true
 }
 
+// ---------------------------------------------------------------------------
+// AppLog: log bao tri ghi ra file trong thu muc rieng cua app + Logcat.
+// Bam nut "Log" trong app de chep toan bo log gui di chan doan.
+// ---------------------------------------------------------------------------
+object AppLog {
+    @Volatile private var file: File? = null
+    private val lock = Any()
+
+    fun init(dir: File) {
+        file = File(dir, "nghe2-log.txt")
+        log("=== APP START v1.1 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+    }
+
+    fun log(msg: String) {
+        android.util.Log.d("Nghe2", msg)
+        val f = file ?: return
+        val line = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(Date()) + " " + msg + "\n"
+        synchronized(lock) {
+            try {
+                if (f.length() > 200_000) f.writeText("")
+                f.appendText(line)
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    fun readAll(): String {
+        val f = file ?: return "(log chua san sang)"
+        return try {
+            if (f.exists()) f.readText() else "(chua co log)"
+        } catch (e: Exception) {
+            "(loi doc log: ${e.message})"
+        }
+    }
+}
+
 class OpusEncoder(private val onPacket: (ByteArray) -> Unit) {
     private var codec: MediaCodec? = null
     @Volatile var running = false
@@ -327,6 +369,10 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
     @Volatile var running = false
     val packetQueue = LinkedBlockingQueue<ByteArray>()
     var codecName: String = ""
+    @Volatile var outRate: Int = sampleRate
+    @Volatile var framesIn = 0
+    @Volatile var framesDecoded = 0
+    @Volatile var oversizeDrops = 0
 
     fun start(): Boolean {
         return try {
@@ -334,32 +380,19 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
             format.setByteBuffer("csd-0", ByteBuffer.wrap(buildOpusHead(sampleRate, channels)))
             format.setByteBuffer("csd-1", ByteBuffer.wrap(longLe(0)))
             format.setByteBuffer("csd-2", ByteBuffer.wrap(longLe(80000000L)))
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 65536)
             val c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
             codecName = c.name
             c.configure(format, null, null, 0)
             c.start()
             codec = c
-            val minBuf = AudioTrack.getMinBufferSize(
-                sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
-            )
-            val t = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(maxOf(minBuf * 4, 8192))
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .build()
-            t.play()
+            outRate = try {
+                c.outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            } catch (e: Exception) {
+                sampleRate
+            }
+            AppLog.log("DEC start codec=$codecName negotiated=$sampleRate outRate=$outRate")
+            val t = buildTrack(outRate)
             track = t
             running = true
             val th = Thread { loop(c, t) }
@@ -369,6 +402,32 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
         } catch (e: Exception) {
             false
         }
+    }
+
+    private fun buildTrack(rate: Int): AudioTrack {
+        val minBuf = AudioTrack.getMinBufferSize(
+            rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
+        )
+        val t = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(rate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(maxOf(minBuf * 4, rate * 2))
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+        t.play()
+        AppLog.log("TRACK rate=$rate buf=${maxOf(minBuf * 4, rate * 2)}")
+        return t
     }
 
     private fun loop(c: MediaCodec, t: AudioTrack) {
@@ -383,8 +442,16 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
                         val pkt = packetQueue.poll()
                         var n = 0
                         if (pkt != null) {
-                            n = minOf(pkt.size, buf.remaining())
-                            buf.put(pkt, 0, n)
+                            if (pkt.size <= buf.remaining()) {
+                                buf.put(pkt, 0, pkt.size)
+                                n = pkt.size
+                                framesIn++
+                            } else {
+                                oversizeDrops++
+                                if (oversizeDrops <= 3) {
+                                    AppLog.log("DEC oversize pkt=${pkt.size} cap=${buf.remaining()} -> dropped whole")
+                                }
+                            }
                         }
                         c.queueInputBuffer(inIdx, 0, n, System.nanoTime() / 1000, 0)
                     }
@@ -397,13 +464,31 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
                         ob.position(info.offset)
                         ob.limit(info.offset + info.size)
                         ob.get(data)
+                        framesDecoded++
                         try {
-                            t.write(data, 0, data.size)
+                            track?.write(data, 0, data.size)
                         } catch (e: Exception) {
                         }
                     }
                     c.releaseOutputBuffer(outIdx, false)
                     outIdx = c.dequeueOutputBuffer(info, 0)
+                }
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val r = try {
+                        c.outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    } catch (e: Exception) {
+                        outRate
+                    }
+                    AppLog.log("DEC format changed: outRate $outRate -> $r")
+                    if (r > 0 && r != outRate) {
+                        outRate = r
+                        try {
+                            track?.stop()
+                            track?.release()
+                        } catch (e: Exception) {
+                        }
+                        track = buildTrack(r)
+                    }
                 }
             } catch (e: Exception) {
                 if (!running) break
@@ -432,6 +517,7 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
         } catch (e: Exception) {
         }
         codec = null
+        AppLog.log("DEC stop framesIn=$framesIn decoded=$framesDecoded oversize=$oversizeDrops outRate=$outRate")
         try {
             track?.stop()
         } catch (e: Exception) {
@@ -484,6 +570,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         buildUi()
+        AppLog.init(filesDir)
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7)
         }
@@ -588,6 +675,29 @@ class MainActivity : Activity() {
         )
         sendLp.leftMargin = dp(8)
         row.addView(sendBtn, sendLp)
+        val logBtn = Button(this)
+        logBtn.text = "📋 Log"
+        logBtn.isAllCaps = false
+        logBtn.setTextColor(Color.WHITE)
+        val logBg = GradientDrawable()
+        logBg.setColor(Color.parseColor("#37474F"))
+        logBg.cornerRadius = dp(10).toFloat()
+        logBtn.background = logBg
+        logBtn.setOnClickListener {
+            val txt = AppLog.readAll()
+            try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Nghe2 log", txt))
+                Toast.makeText(this, "Đã chép log (${txt.length} ký tự) — dán vào chat gửi Muse", Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                Toast.makeText(this, "Lỗi chép log: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+        val logLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        logLp.leftMargin = dp(8)
+        row.addView(logBtn, logLp)
         root.addView(row, rowLp)
 
         setContentView(root)
@@ -683,6 +793,7 @@ class MainActivity : Activity() {
                     onBinary = { data -> decoder?.packetQueue?.offer(data) },
                     onClosed = { reason ->
                         sessionId = null
+                        AppLog.log("WS CLOSED: $reason")
                         if (!destroyed) {
                             setState(State.DISCONNECTED)
                             appendTranscript("\n[Ngắt kết nối: $reason]\n")
@@ -710,6 +821,7 @@ class MainActivity : Activity() {
                 hello.put("audio_params", ap)
                 client.sendText(hello.toString())
             } catch (e: Exception) {
+                AppLog.log("WS CONNECT FAIL: ${e.message}")
                 if (!destroyed) {
                     setState(State.DISCONNECTED)
                     appendTranscript("\n[Không nối được server: ${e.message}]\n")
@@ -741,6 +853,7 @@ class MainActivity : Activity() {
             when (o.optString("type")) {
                 "hello" -> {
                     sessionId = o.optString("session_id")
+                    AppLog.log("HELLO session=$sessionId")
                     val ap = o.optJSONObject("audio_params")
                     val sr = ap?.optInt("sample_rate", 16000) ?: 16000
                     val ch = ap?.optInt("channels", 1) ?: 1
@@ -749,17 +862,28 @@ class MainActivity : Activity() {
                 }
                 "stt" -> {
                     val text = o.optString("text")
-                    if (text.isNotBlank()) appendUserLine(text)
+                    if (text.isNotBlank()) {
+                        if (text.trimStart().startsWith("%")) {
+                            AppLog.log("STT marker skipped: $text")
+                        } else {
+                            AppLog.log("STT: $text")
+                            appendUserLine(text)
+                        }
+                    }
                 }
                 "tts" -> {
                     when (o.optString("state")) {
-                        "start" -> if (state == State.IDLE) setState(State.SPEAKING)
+                        "start" -> {
+                            AppLog.log("TTS START")
+                            if (state == State.IDLE) setState(State.SPEAKING)
+                        }
                         "sentence_start" -> {
                             val text = o.optString("text")
                             if (text.isNotBlank()) appendReplySentence(text)
                         }
                         "stop" -> {
                             closeReply()
+                            AppLog.log("TTS STOP framesIn=${decoder?.framesIn} decoded=${decoder?.framesDecoded} oversize=${decoder?.oversizeDrops}")
                             if (state == State.SPEAKING) setState(State.IDLE)
                         }
                     }
@@ -775,6 +899,7 @@ class MainActivity : Activity() {
             val d = OpusDecoder(sampleRate, channels)
             decoderOk = d.start()
             decoder = d
+            AppLog.log("DECODER init ok=$decoderOk name=${d.codecName} outRate=${d.outRate}")
             setDiag(
                 "Opus nghe: " + (if (decoderOk) "OK (${d.codecName})" else "KHÔNG DÙNG ĐƯỢC") +
                     " • $sampleRate Hz"
@@ -892,8 +1017,8 @@ class MainActivity : Activity() {
         stop.put("type", "listen")
         stop.put("state", "stop")
         sendJson(stop)
+        AppLog.log("LISTEN STOP sent")
         setState(State.IDLE)
-        runOnUiThread { statusView.text = "🟡 Đang xử lý…" }
     }
 
     private fun abortSpeaking() {
