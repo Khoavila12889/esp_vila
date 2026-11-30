@@ -259,7 +259,7 @@ object AppLog {
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.1 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        log("=== APP START v1.2 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
     }
 
     fun log(msg: String) {
@@ -294,7 +294,7 @@ class OpusEncoder(private val onPacket: (ByteArray) -> Unit) {
     fun start(): Boolean {
         return try {
             val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 16000, 1)
-            format.setInteger(MediaFormat.KEY_BIT_RATE, 24000)
+            format.setInteger(MediaFormat.KEY_BIT_RATE, 32000)
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 8192)
             val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
             codecName = c.name
@@ -556,6 +556,13 @@ class MainActivity : Activity() {
     private var recorder: AudioRecord? = null
     @Volatile private var recording = false
     private var replyOpen = false
+    @Volatile private var uplinkOpen = false
+    private var listenSeq = 0
+    private var micFrames = 0
+    private var micPeak = 0
+    private var micSumSq = 0.0
+    private var micSamples = 0L
+    private var micGain = 1.0f
 
     private lateinit var statusView: TextView
     private lateinit var diagView: TextView
@@ -914,6 +921,45 @@ class MainActivity : Activity() {
         }
     }
 
+    // AGC mem cho micro: do muc am tung khung 60ms, nang gain tu tu ve
+    // muc dich (RMS ~ -18 dBFS), tran gain 10x, cham tran cung o bien mau.
+    private fun processFrame(frame: ByteArray): ByteArray {
+        val n = frame.size / 2
+        var sumSq = 0.0
+        var peak = 0
+        for (i in 0 until n) {
+            val v = (frame[2 * i].toInt() and 0xFF) or (frame[2 * i + 1].toInt() shl 8)
+            val s = v.toShort().toInt()
+            sumSq += s.toDouble() * s
+            if (Math.abs(s) > peak) peak = Math.abs(s)
+        }
+        val rms = if (n > 0) Math.sqrt(sumSq / n) else 0.0
+        micSumSq += sumSq
+        micSamples += n
+        if (peak > micPeak) micPeak = peak
+        micFrames++
+        val target = (0.12 * 32768) / Math.max(rms, 1.0)
+        val clamped = target.coerceIn(1.0, 10.0)
+        micGain += (clamped.toFloat() - micGain) * 0.15f
+        if (micGain <= 1.01f) return frame
+        val out = ByteArray(frame.size)
+        for (i in 0 until n) {
+            val v = (frame[2 * i].toInt() and 0xFF) or (frame[2 * i + 1].toInt() shl 8)
+            var s = (v.toShort().toInt() * micGain).toInt()
+            if (s > 32767) s = 32767
+            if (s < -32768) s = -32768
+            out[2 * i] = (s and 0xFF).toByte()
+            out[2 * i + 1] = ((s ushr 8) and 0xFF).toByte()
+        }
+        return out
+    }
+
+    private fun micStatsLine(): String {
+        val rmsDb = if (micSamples > 0) 20 * Math.log10(Math.sqrt(micSumSq / micSamples) / 32768.0) else -99.0
+        val peakDb = if (micPeak > 0) 20 * Math.log10(micPeak / 32768.0) else -99.0
+        return "frames=$micFrames rmsDb=${"%.1f".format(rmsDb)} peakDb=${"%.1f".format(peakDb)} gain=${"%.2f".format(micGain)}"
+    }
+
     // ------------------------------------------------------------------
     // Noi bang giong (bam de noi, che do manual)
     // ------------------------------------------------------------------
@@ -929,7 +975,7 @@ class MainActivity : Activity() {
 
     private fun ensureEncoder(): Boolean {
         if (encoder == null) {
-            val e = OpusEncoder { packet -> ws?.sendBinary(packet) }
+            val e = OpusEncoder { packet -> if (uplinkOpen) ws?.sendBinary(packet) }
             encoderOk = e.start()
             encoder = e
             if (!encoderOk) {
@@ -951,52 +997,81 @@ class MainActivity : Activity() {
         }
         val sid = sessionId ?: return
         val enc = encoder ?: return
+        listenSeq++
+        uplinkOpen = false
+        micFrames = 0
+        micPeak = 0
+        micSumSq = 0.0
+        micSamples = 0L
+        micGain = 1.0f
+        val minBuf = AudioRecord.getMinBufferSize(
+            16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+        )
+        // VOICE_RECOGNITION (6) la nguon thu toi uu cho nhan dang giong noi,
+        // it bi xu ly chong on nhu VOICE_COMMUNICATION (7) cua cuoc goi.
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        )
+        var rec: AudioRecord? = null
+        var usedSource = -1
+        for (src in sources) {
+            val r = AudioRecord(
+                src, 16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBuf, 3840)
+            )
+            if (r.state == AudioRecord.STATE_INITIALIZED) {
+                rec = r
+                usedSource = src
+                break
+            }
+            try {
+                r.release()
+            } catch (e: Exception) {
+            }
+        }
+        if (rec == null) {
+            Toast.makeText(this, "Không mở được micro", Toast.LENGTH_SHORT).show()
+            return
+        }
+        recorder = rec
+        AppLog.log("MIC start source=$usedSource (6=VOICE_RECOGNITION, 1=MIC, 7=VOICE_COMM)")
+        recording = true
+        rec.startRecording()
+        val t = Thread {
+            val readBuf = ByteArray(960)
+            var acc = ByteArray(0)
+            while (recording) {
+                val n = try {
+                    rec.read(readBuf, 0, readBuf.size)
+                } catch (e: Exception) {
+                    break
+                }
+                if (n <= 0) continue
+                acc += readBuf.copyOf(n)
+                while (acc.size >= 1920) {
+                    val frame = acc.copyOfRange(0, 1920)
+                    acc = acc.copyOfRange(1920, acc.size)
+                    enc.pcmQueue.offer(processFrame(frame))
+                }
+            }
+            if (acc.isNotEmpty()) {
+                val padded = ByteArray(1920)
+                System.arraycopy(acc, 0, padded, 0, minOf(acc.size, 1920))
+                enc.pcmQueue.offer(processFrame(padded))
+            }
+        }
+        t.isDaemon = true
+        t.start()
         val start = JSONObject()
         start.put("session_id", sid)
         start.put("type", "listen")
         start.put("state", "start")
         start.put("mode", "manual")
         sendJson(start)
-        val minBuf = AudioRecord.getMinBufferSize(
-            16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
-        )
-        var rec = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-            maxOf(minBuf, 3840)
-        )
-        if (rec.state != AudioRecord.STATE_INITIALIZED) {
-            try {
-                rec.release()
-            } catch (e: Exception) {
-            }
-            rec = AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBuf, 3840)
-            )
-        }
-        if (rec.state != AudioRecord.STATE_INITIALIZED) {
-            Toast.makeText(this, "Không mở được micro", Toast.LENGTH_SHORT).show()
-            return
-        }
-        recorder = rec
-        recording = true
-        rec.startRecording()
-        val t = Thread {
-            val buf = ByteArray(1920)
-            while (recording) {
-                val n = try {
-                    rec.read(buf, 0, buf.size)
-                } catch (e: Exception) {
-                    break
-                }
-                if (n > 0) enc.pcmQueue.offer(buf.copyOf(n))
-                else if (!recording) break
-            }
-        }
-        t.isDaemon = true
-        t.start()
+        uplinkOpen = true
+        AppLog.log("LISTEN START sent")
         setState(State.LISTENING)
     }
 
@@ -1011,14 +1086,26 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
         }
         recorder = null
-        val sid = sessionId ?: return
-        val stop = JSONObject()
-        stop.put("session_id", sid)
-        stop.put("type", "listen")
-        stop.put("state", "stop")
-        sendJson(stop)
-        AppLog.log("LISTEN STOP sent")
+        val sid = sessionId
+        val seq = listenSeq
         setState(State.IDLE)
+        if (sid == null) return
+        // Cho 450ms de bo ma hoa day not am cuoi len server roi moi gui
+        // stop — tranh cat mat chu cuoi cua cau lenh.
+        val t = Thread {
+            Thread.sleep(450)
+            if (seq == listenSeq) {
+                val stop = JSONObject()
+                stop.put("session_id", sid)
+                stop.put("type", "listen")
+                stop.put("state", "stop")
+                sendJson(stop)
+                uplinkOpen = false
+                AppLog.log("LISTEN STOP sent (delay 450ms) " + micStatsLine())
+            }
+        }
+        t.isDaemon = true
+        t.start()
     }
 
     private fun abortSpeaking() {
