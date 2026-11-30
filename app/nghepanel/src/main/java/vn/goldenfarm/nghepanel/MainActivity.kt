@@ -332,6 +332,41 @@ class MainActivity : Activity() {
         runUi { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
     }
 
+    private fun clipboardText(): String {
+        return try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val clip = cm.primaryClip
+            if (clip != null && clip.itemCount > 0) {
+                clip.getItemAt(0).coerceToText(this)?.toString() ?: ""
+            } else {
+                ""
+            }
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    private fun pasteInto(e: EditText) {
+        val t = clipboardText()
+        if (t.isEmpty()) {
+            toast("Clipboard đang trống — hãy sao chép văn bản trước đã")
+            return
+        }
+        e.setText(t)
+        e.setSelection(e.text.length)
+        toast("Đã dán ${t.length} ký tự")
+    }
+
+    private fun pasteButton(e: EditText): Button {
+        val b = smallButton("📋 Dán văn bản đã sao chép") { pasteInto(e) }
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.topMargin = dp(6)
+        b.layoutParams = lp
+        return b
+    }
+
     private fun savePrefs() {
         getSharedPreferences("nghepanel", Context.MODE_PRIVATE).edit()
             .putString("base_url", api.base).putString("cookie", api.cookie).apply()
@@ -816,6 +851,7 @@ class MainActivity : Activity() {
             val pe = input("", prompt.value, multi = true)
             pe.minLines = 8
             holder.addView(pe)
+            holder.addView(pasteButton(pe))
             personaEdit = pe
             getters["prompt_text"] = { pe.text.toString() }
         }
@@ -943,6 +979,7 @@ class MainActivity : Activity() {
         formBox.addView(typeSp)
         formBox.addView(fieldLabel("Nội dung (ít nhất 20 ký tự)"))
         formBox.addView(contentIn)
+        formBox.addView(pasteButton(contentIn))
         formBox.addView(bigButton("Thêm vào thư viện", intArrayOf(Th.GREEN, Th.EMERALD)) {
             val title = titleIn.text.toString().trim()
             val content = contentIn.text.toString().trim()
@@ -976,6 +1013,7 @@ class MainActivity : Activity() {
         val urlTitleIn = input("Tiêu đề (để trống = lấy tiêu đề trang)", "")
         urlBox.addView(fieldLabel("URL bài viết"))
         urlBox.addView(urlIn)
+        urlBox.addView(pasteButton(urlIn))
         urlBox.addView(fieldLabel("Tiêu đề (tuỳ chọn)"))
         urlBox.addView(urlTitleIn)
         urlBox.addView(bigButton("Tải về và thêm", intArrayOf(Th.CYAN, Th.BLUE)) {
@@ -1245,6 +1283,7 @@ class MainActivity : Activity() {
         val textIn = input("Dán văn bản cần đọc…", "", multi = true)
         holder.addView(fieldLabel("Văn bản"))
         holder.addView(textIn)
+        holder.addView(pasteButton(textIn))
         val provOptions = provs.map { it.name to it.name }
         val provSp = spinner(provOptions, provOptions.firstOrNull()?.first ?: "")
         holder.addView(fieldLabel("Nhà cung cấp giọng"))
