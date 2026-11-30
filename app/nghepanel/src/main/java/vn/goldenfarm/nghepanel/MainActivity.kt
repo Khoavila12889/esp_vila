@@ -347,14 +347,27 @@ class MainActivity : Activity() {
     }
 
     private fun pasteInto(e: EditText) {
-        val t = clipboardText()
-        if (t.isEmpty()) {
-            toast("Clipboard đang trống — hãy sao chép văn bản trước đã")
+        e.requestFocus()
+        // Duong 1: dan qua framework nhu app Ghi chu (onTextContextMenuItem)
+        val before = e.text.length
+        val ok = try {
+            e.onTextContextMenuItem(android.R.id.paste)
+        } catch (ex: Exception) {
+            false
+        }
+        if (ok && e.text.length > before) {
+            toast("Đã dán xong")
             return
         }
-        e.setText(t)
-        e.setSelection(e.text.length)
-        toast("Đã dán ${t.length} ký tự")
+        // Duong 2: doc thang ClipboardManager
+        val t = clipboardText()
+        if (t.isNotEmpty()) {
+            e.setText(t)
+            e.setSelection(e.text.length)
+            toast("Đã dán ${t.length} ký tự")
+        } else {
+            toast("App vẫn không đọc được clipboard. Hãy chạm-giữ vào ô chữ rồi chọn 'Dán' trong menu hiện lên.")
+        }
     }
 
     private fun pasteButton(e: EditText): Button {
@@ -502,7 +515,7 @@ class MainActivity : Activity() {
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(dp(22), dp(30), dp(22), dp(22))
         col.addView(label("🐮 Nghé Panel", 24f, Th.TEXT, true))
-        col.addView(label("Bản native — quản trị bot Xiaozhi", 13f, Th.MUTED))
+        col.addView(label("Bản native v2.0.2 — quản trị bot Xiaozhi", 13f, Th.MUTED))
         col.addView(fieldLabel("Địa chỉ panel"))
         val urlIn = input("", api.base)
         col.addView(urlIn)
