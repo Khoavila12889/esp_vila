@@ -692,6 +692,8 @@ def apply_save(form):
             % ((err or "OTA không trả 200")[-200:])
         )
     oplog("SAVE ok backup=%s fields=[%s]" % (backup_path, "; ".join(changed_desc)))
+    # [GF TTS-SVC] Dong bo service engine theo giong TTS vua chon
+    tts_services_reconcile((new_data.get("selected_module", {}) or {}).get("TTS", ""))
     return True, [], changed_desc, backup_path
 
 
@@ -718,36 +720,109 @@ def apply_restore(backup_name):
         wait_ota_ok(60)
         raise SaveError("Khôi phục xong nhưng server không khỏe — đã quay về bản trước khôi phục.")
     oplog("RESTORE %s ok (safety=%s)" % (backup_name, safety))
+    # [GF TTS-SVC] Dong bo service engine theo giong TTS cua ban khoi phuc
+    try:
+        _, _cfg = read_config()
+        tts_services_reconcile((_cfg.get("selected_module", {}) or {}).get("TTS", ""))
+    except Exception:
+        pass
     return safety
 
 
 # ---------------------------------------------------------------- HTML
 CSS = """
-body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;margin:0;background:#0f1420;color:#e8ecf3}
+/* ============================================================
+   Nghe Panel — stylesheet chuan (hop nhat cac lop UI2..UI7)
+   Nguyen tac: box-sizing toan cuc; flex duoc co (min-width:0);
+   tu dai tu be dong (overflow-wrap:anywhere); khong tran ngang.
+   ============================================================ */
+
+/* ---------- Nen tang ---------- */
+*,*::before,*::after{box-sizing:border-box}
+html{color-scheme:dark;scroll-behavior:smooth}
+body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;margin:0;
+  background:#0f1420;color:#e8ecf3;overflow-x:clip;
+  -webkit-tap-highlight-color:transparent}
 .wrap{max-width:920px;margin:0 auto;padding:16px}
-h1{font-size:22px;margin:8px 0} h2{font-size:19px;margin:4px 0 10px;color:#9fd0ff}
-.card{background:#171e2e;border:1px solid #26314a;border-radius:10px;padding:16px;margin-bottom:14px}
-table{border-collapse:collapse} td,th{padding:5px 10px 5px 0;vertical-align:top;text-align:left}
-input[type=text],input[type=password],input[type=number],select,textarea{
-  background:#0d1322;color:#e8ecf3;border:1px solid #33456b;border-radius:6px;padding:11px 12px;width:100%;box-sizing:border-box;font-size:15px}
-textarea{font-family:ui-monospace,Consolas,monospace;font-size:13px}
-label{font-size:14px;color:#aebbd2;display:block;margin:10px 0 4px}
-.btn{background:#2b6cb0;color:#fff;border:0;border-radius:8px;padding:14px 22px;font-size:16px;cursor:pointer}
-.btn:hover{background:#3182ce}.btn.danger{background:#9b2c2c}.btn.gray{background:#3a4560}
-.ok{background:#14532d;border:1px solid #22c55e;padding:10px;border-radius:8px;margin-bottom:12px}
-.err{background:#5b1a1a;border:1px solid #ef4444;padding:10px;border-radius:8px;margin-bottom:12px}
-.warn{background:#5b4a1a;border:1px solid #eab308;padding:10px;border-radius:8px;margin-bottom:12px}
-pre{background:#0a0f1c;border:1px solid #26314a;border-radius:8px;padding:10px;overflow:auto;font-size:12px;max-height:480px}
-.small{font-size:12px;color:#8fa1bd}.badge{background:#23406b;border-radius:6px;padding:1px 7px;font-size:12px}
-fieldset{border:1px solid #26314a;border-radius:8px;margin:10px 0;padding:12px}
-legend{color:#9fd0ff;padding:0 6px}
+img,video,iframe,audio{max-width:100%}
 a{color:#7cc0ff}
-.strip{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 14px}
-.chip{background:#171e2e;border:1px solid #26314a;border-radius:999px;padding:9px 15px;font-size:14px;display:inline-flex;align-items:center;gap:8px}
+h1{font-size:22px;margin:8px 0}
+h1 .small{display:block;font-size:11px;margin-top:2px;word-break:break-all}
+h2{font-size:19px;margin:4px 0 10px;color:#9fd0ff}
+.small{font-size:12px;color:#8fa1bd}
+.badge{background:#23406b;border-radius:6px;padding:1px 7px;font-size:12px}
+
+/* ---------- The (card) ---------- */
+.card{background:#151c2c;border:1px solid #2a3852;border-radius:14px;
+  padding:18px;margin-bottom:16px;box-shadow:0 2px 10px rgba(0,0,0,.25)}
+.card h2{font-size:18px;color:#dbeafe;display:flex;align-items:center;gap:9px;margin:2px 0 12px}
+.card h2::before{content:'';width:4px;height:19px;background:#22c55e;border-radius:2px;flex:none}
+.card td,.card .small,.card p{overflow-wrap:anywhere}
+
+/* ---------- Thong bao ket qua ---------- */
+.ok,.err,.warn{border:1px solid;border-radius:8px;padding:10px;margin-bottom:12px}
+.ok{background:#14532d;border-color:#22c55e}
+.err{background:#5b1a1a;border-color:#ef4444}
+.warn{background:#5b4a1a;border-color:#eab308}
+
+/* ---------- Dai trang thai (chips) ---------- */
+.strip{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 14px;min-width:0}
+.chip{background:#171e2e;border:1px solid #26314a;border-radius:999px;
+  padding:9px 15px;font-size:14px;display:inline-flex;align-items:center;gap:8px;
+  max-width:100%;min-width:0}
+.chip .ctext{min-width:0;overflow-wrap:anywhere}
 .dot{width:10px;height:10px;border-radius:50%;display:inline-block;flex:none}
-.dot.g{background:#22c55e}.dot.b{background:#3b82f6}.dot.p{background:#a855f7}.dot.o{background:#f97316}
+.dot.g{background:#22c55e}.dot.b{background:#3b82f6}
+.dot.p{background:#a855f7}.dot.o{background:#f97316}
+
+/* ---------- Bang trang thai ---------- */
+.card table{border-collapse:collapse;width:100%;table-layout:fixed}
+.card td,.card th{padding:7px 10px 7px 0;vertical-align:top;text-align:left;
+  border-bottom:1px dashed #26314a}
+.card tr:last-child td{border-bottom:0}
+.card td:first-child{color:#8fa1bd;width:34%}
+
+/* ---------- Form ---------- */
+label{font-size:13px;font-weight:600;color:#9fb0cc;display:block;margin:14px 0 5px}
+input:not([type=radio]):not([type=checkbox]),select,textarea{
+  background:#0b1120;color:#e8ecf3;border:1px solid #33456b;border-radius:10px;
+  padding:11px 12px;width:100%;max-width:100%;font-size:15px}
+textarea{font-family:inherit;font-size:15px;line-height:1.55}
+input:not([type=radio]):not([type=checkbox]):focus,select:focus,textarea:focus{
+  border-color:#22c55e;outline:none;box-shadow:0 0 0 3px rgba(34,197,94,.18)}
+fieldset{border:1px solid #2a3852;border-radius:12px;background:#0d1322;padding:14px;margin:14px 0}
+legend{color:#dbeafe;font-weight:700;padding:0 6px}
+.subbox{border:1px dashed #33456b;border-radius:10px;padding:6px 12px 12px;margin-top:12px}
+textarea.bigtext{height:62vh;min-height:240px;overflow-y:auto;
+  overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+textarea.promptbox{height:300px;overflow-y:auto;overscroll-behavior:contain;
+  -webkit-overflow-scrolling:touch;line-height:1.6}
+
+/* ---------- Nut bam ---------- */
+.btn{background:linear-gradient(180deg,#2563eb,#1d4ed8);color:#fff;border:0;
+  border-radius:10px;padding:14px 22px;font-size:16px;font-weight:700;cursor:pointer;
+  transition:filter .15s ease,background-color .15s ease}
+.btn:hover{filter:brightness(1.1)}
+.btn.danger{background:linear-gradient(180deg,#b91c1c,#991b1b)}
+.btn.gray{background:#3a4560}
+.abtn{background:#23406b;color:#e8ecf3;border:1px solid #33456b;border-radius:8px;
+  padding:10px 14px;font-size:15px;cursor:pointer;transition:background-color .15s ease}
+.abtn:active{background:#2b5285}
+.dlbtn{display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  background:#14532d;color:#d1fae5;border:1px solid #1d4d2e;border-radius:8px;
+  padding:10px 14px;min-height:44px;font-size:14px;text-decoration:none;cursor:pointer;
+  transition:background-color .15s ease}
+.dlbtn.blue{background:#2b6cb0;border-color:#2b5285;color:#eaf4ff}
+.dlbtn.del{background:#262f45;border-color:#33456b;color:#fda4af}
+.savebar{position:sticky;bottom:10px;z-index:6;margin:16px 0 4px;padding:9px;
+  background:rgba(13,19,34,.88);border:1px solid #2a3852;border-radius:12px;
+  backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+.savebar .btn{width:100%}
+
+/* ---------- Preset (ASR / Tim kiem) ---------- */
 .preset-grid{margin:6px 0 4px}
-.preset-card{display:block;border:2px solid #33456b;border-radius:12px;padding:15px 16px;margin:10px 0;cursor:pointer;background:#0d1322}
+.preset-card{display:block;border:2px solid #33456b;border-radius:12px;
+  padding:15px 16px;margin:10px 0;cursor:pointer;background:#0b1120}
 .preset-card input[type=radio]{width:22px;height:22px;vertical-align:-5px;margin-right:9px;accent-color:#22c55e}
 .preset-card:has(input:checked){border-color:#22c55e;background:#12271a}
 .preset-name{font-size:17px;font-weight:700;color:#e8ecf3}
@@ -758,123 +833,54 @@ a{color:#7cc0ff}
 .pbadge.off{background:#5b4a1a;color:#fde68a}
 form:has(.preset-radio[value="groq"]:checked) .custom-asr-fields,
 form:has(.preset-radio[value="chirp"]:checked) .custom-asr-fields{display:none}
-.subbox{border:1px dashed #33456b;border-radius:10px;padding:6px 12px 12px;margin-top:12px}
 
-/* [GF-APK] Mobile + thu vien audio */
+/* ---------- Thu vien ---------- */
+.libtabs{position:sticky;top:0;z-index:5;display:flex;gap:6px;flex-wrap:wrap;
+  background:#0f1420;padding:8px 0}
+.libtabs button{flex:1;background:#171e2e;color:#aebbd2;border:1px solid #26314a;
+  border-radius:8px;padding:12px 4px;font-size:15px;cursor:pointer;
+  transition:background-color .15s ease,color .15s ease}
+.libtabs button.on{background:#2b6cb0;color:#fff;border-color:#2b6cb0}
 .libcard{background:#171e2e;border:1px solid #26314a;border-radius:10px;padding:12px;margin:8px 0}
+.libcard h3{margin:4px 0 6px}
 .libcard .meta{color:#8fa1bd;font-size:13px}
 .libactions{margin-top:8px;display:flex;gap:8px;flex-wrap:wrap}
-.abtn{background:#23406b;color:#e8ecf3;border:1px solid #33456b;border-radius:8px;padding:10px 14px;font-size:15px;cursor:pointer}
-.abtn:active{background:#2b5285}
-.audiorow{border-top:1px dashed #33456b;padding:10px 0}
-.audiorow .ainfo{font-size:14px;margin-bottom:6px}
-.audiorow audio{width:100%;height:40px}
-.dlbtn{display:inline-block;margin-top:6px;background:#14532d;color:#d1fae5;border-radius:8px;padding:9px 14px;font-size:14px;text-decoration:none}
-.libtabs{position:sticky;top:0;z-index:5;display:flex;gap:6px;background:#0f1420;padding:8px 0;flex-wrap:wrap}
-.libtabs button{flex:1;background:#171e2e;color:#aebbd2;border:1px solid #26314a;border-radius:8px;padding:12px 4px;font-size:15px;cursor:pointer}
-.libtabs button.on{background:#2b6cb0;color:#fff;border-color:#2b6cb0}
-@media (max-width:768px){
-  .wrap{padding:10px}
-  h1{font-size:20px} h2{font-size:17px}
-  input[type=text],input[type=password],input[type=number],select,textarea{font-size:16px;padding:13px 12px;width:100%;box-sizing:border-box}
-  .btn{width:100%;padding:15px}
-  .card{padding:12px}
-  pre{font-size:11px}
-  table,tbody,tr,td,th{display:block;width:100%;box-sizing:border-box}
-  td,th{padding:3px 0}
-  button,.abtn,.dlbtn{min-height:44px}
-  .preset-card{padding:12px}
-  .libtabs button{flex:1 1 auto}
-  audio{width:100%}
-}
-
-/* [GF-UI2] Bo cuc gon gang: hang file, nut bam, the ket qua, trinh phat */
-html{color-scheme:dark}
-.audiorow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.audiorow .fname{flex:1 1 170px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+.audiorow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  border-top:1px dashed #33456b;padding:10px 0}
+.audiorow .ainfo{font-size:14px}
+.audiorow .fname{flex:1 1 170px;min-width:0;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;font-size:14px}
 .audiorow .acts{display:flex;gap:8px;flex:none;flex-wrap:wrap}
-.dlbtn{display:inline-flex;align-items:center;justify-content:center;gap:6px;margin:0;padding:10px 14px;min-height:44px;box-sizing:border-box;border:1px solid #1d4d2e;cursor:pointer;font-size:14px}
-.dlbtn.blue{background:#2b6cb0;border-color:#2b5285;color:#eaf4ff}
-.dlbtn.del{background:#262f45;border-color:#33456b;color:#fda4af}
-.mp3done{display:block;background:#12271a;border:1px solid #22c55e;border-radius:10px;padding:12px;margin-top:10px}
+.audiorow audio{width:100%;height:40px}
+.mp3done{display:block;background:#12271a;border:1px solid #22c55e;border-radius:10px;
+  padding:12px;margin-top:10px}
 .mp3done .fname{display:block;margin-top:2px;font-weight:600;word-break:break-all}
 .mp3done .acts{display:flex;gap:8px;margin-top:10px}
 .mp3done .acts .dlbtn{flex:1}
-#mp3player{border-radius:10px;background:#171e2e;padding:6px;box-sizing:border-box}
-textarea{font-family:inherit;font-size:15px;line-height:1.55;border-radius:10px}
-textarea.bigtext{height:62vh;min-height:240px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
-.libcard h3{margin:4px 0 6px}
+#mp3player{border-radius:10px;background:#171e2e;padding:6px;width:100%}
+
+/* ---------- Log ---------- */
+pre{background:#0a0f1c;border:1px solid #26314a;border-radius:8px;padding:10px;
+  overflow:auto;font-size:12px;max-height:480px}
+
+/* ---------- Di dong ---------- */
 @media (max-width:768px){
+  .wrap{padding:10px}
+  h1{font-size:20px} h2{font-size:17px}
+  .card{padding:14px}
+  input:not([type=radio]):not([type=checkbox]),select,textarea{font-size:16px;padding:13px 12px}
+  .btn{width:100%;padding:15px}
+  button,.abtn,.dlbtn{min-height:44px}
+  .preset-card{padding:12px}
+  pre{font-size:11px}
+  .card table{table-layout:auto}
+  .card table,.card tbody,.card tr,.card td,.card th{display:block;width:100%}
+  .card td,.card th{padding:3px 0;border-bottom:1px dashed #26314a}
+  .card td:first-child{width:auto}
   .libtabs{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   .libtabs button{width:100%}
+  audio{width:100%}
 }
-
-/* [GF-UI3] Chuan hoa tong the: bat ky o nhap nao cung theo chuan panel,
-   khong de phan tu nao tran khoi man hinh */
-body{overflow-x:clip}
-input:not([type=radio]):not([type=checkbox]){
-  background:#0d1322;color:#e8ecf3;border:1px solid #33456b;border-radius:8px;
-  padding:11px 12px;width:100%;box-sizing:border-box;font-size:15px;max-width:100%}
-select,textarea{max-width:100%}
-img,video,iframe{max-width:100%}
-
-/* [GF-UI4] Muot thao tac: bo chop khi cham, chuyen mau nhe */
-*{-webkit-tap-highlight-color:transparent}
-.libtabs button,.abtn,.dlbtn,.btn{transition:background-color .15s ease,color .15s ease,border-color .15s ease}
-html{scroll-behavior:smooth}
-
-/* [GF-UI5] Lam dep trang Cai dat: the mem, tieu de co gach nhan,
-   o nhap co focus ring, nut Luu dinh day, chong tran chu dai */
-h1 .small{display:block;word-break:break-all;font-size:11px;margin-top:2px}
-td{word-break:break-word}
-.chip b{overflow-wrap:anywhere}
-.card{background:#151c2c;border:1px solid #2a3852;border-radius:14px;padding:18px;
-  margin-bottom:16px;box-shadow:0 2px 10px rgba(0,0,0,.25)}
-.card h2{font-size:18px;color:#dbeafe;display:flex;align-items:center;gap:9px;margin:2px 0 12px}
-.card h2::before{content:'';width:4px;height:19px;background:#22c55e;border-radius:2px;flex:none}
-.card table{width:100%}
-.card table td{padding:7px 10px 7px 0;border-bottom:1px dashed #26314a}
-.card table tr:last-child td{border-bottom:0}
-.card table td:first-child{color:#8fa1bd;white-space:nowrap}
-label{font-size:13px;font-weight:600;color:#9fb0cc;margin:14px 0 5px}
-input:not([type=radio]):not([type=checkbox]),select,textarea{border-radius:10px;background:#0b1120}
-input:not([type=radio]):not([type=checkbox]):focus,select:focus,textarea:focus{
-  border-color:#22c55e;outline:none;box-shadow:0 0 0 3px rgba(34,197,94,.18)}
-fieldset{border:1px solid #2a3852;border-radius:12px;background:#0d1322;padding:14px;margin:14px 0}
-legend{font-weight:700;color:#dbeafe}
-.btn{border-radius:10px;font-weight:700;background:linear-gradient(180deg,#2563eb,#1d4ed8)}
-.btn.danger{background:linear-gradient(180deg,#b91c1c,#991b1b)}
-.btn.gray{background:#3a4560}
-.preset-card{border-radius:12px;background:#0b1120}
-textarea.promptbox{height:300px;overflow-y:auto;overscroll-behavior:contain;
-  -webkit-overflow-scrolling:touch;font-size:15px;line-height:1.6}
-.savebar{position:sticky;bottom:10px;z-index:6;margin:16px 0 4px;padding:9px;
-  background:rgba(13,19,34,.88);border:1px solid #2a3852;border-radius:12px;
-  backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
-.savebar .btn{width:100%}
-@media (max-width:768px){
-  .card{padding:14px}
-  .card table td:first-child{white-space:normal}
-}
-
-/* [GF-UI6] Chuan hoa CSS dung nguyen ly: box-sizing toan cuc,
-   flex duoc phep co nho hon noi dung (min-width:0), bang khoa cot.
-   Day la lop chuan — cac lop UI2-UI5 phia tren chi con vai tro mau sac. */
-*,*::before,*::after{box-sizing:border-box}
-.strip{min-width:0}
-.chip{max-width:100%;min-width:0}
-.chip .ctext{min-width:0;overflow-wrap:anywhere}
-.card table{table-layout:fixed}
-.card table td:first-child{width:34%}
-@media (max-width:768px){
-  .card table{table-layout:auto}
-  .card table td:first-child{width:auto}
-}
-
-/* [GF-UI7] Be tu dai bang thuoc tinh chuan hien dai overflow-wrap:anywhere.
-   word-break:break-word (UI5) da deprecated — WebView moi khong con
-   tuan thu nhat quan, do URL dai van tran. anywhere moi la cach chuan. */
-.card td,.card .small,.card p{overflow-wrap:anywhere}
 """
 
 
@@ -1016,6 +1022,111 @@ def lib_chunks(content):
     return out
 
 
+
+# ------------------------------------------------------------------
+# [GF TTS-SVC] Quan ly service engine TTS local theo giong dang chon.
+# Chon giong nao tren Panel thi chi engine cua giong do duoc bat; cac
+# engine local khac tat de tiet kiem RAM (VieNeu ~1 GB, VietVoice ~4.7 GB).
+# Engine cloud (GoogleTTS, EdgeTTS, VieNeuCloud) khong co service local.
+TTS_LOCAL_SERVICES = {
+    "VieNeuTTS": ("vieneu-tts", "http://172.24.0.1:8010/v1/models", 180),
+    "VietVoiceTTS": ("vietvoice-tts", "http://172.24.0.1:8023/health", 600),
+}
+
+
+def _svc_active(unit):
+    try:
+        rc, out, _ = run_cmd(["systemctl", "is-active", unit], timeout=15)
+        return rc == 0 and out.strip() == "active"
+    except Exception:
+        return False
+
+
+def _svc_wait_health(block_name, url, timeout_s):
+    need_ready = (block_name == "VietVoiceTTS")
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url), timeout=5) as r:
+                body = r.read().decode("utf-8", "ignore")
+            if not need_ready:
+                return True
+            if '"ready":true' in body.replace(" ", ""):
+                return True
+        except urllib.error.HTTPError:
+            if not need_ready:
+                return True
+        except Exception:
+            pass
+        time.sleep(3)
+    return False
+
+
+def _svc_ensure_running(block_name):
+    """Bat service engine local cua block va cho san sang. Khong nem loi."""
+    ent = TTS_LOCAL_SERVICES.get(block_name)
+    if not ent:
+        return
+    unit, url, wait_s = ent
+    try:
+        if not _svc_active(unit):
+            rc, _, err = run_cmd(["sudo", "-n", "systemctl", "start", unit], timeout=90)
+            if rc != 0:
+                oplog("TTS-SVC start %s FAIL: %s" % (unit, (err or "")[-200:]))
+                return
+            oplog("TTS-SVC started %s (block %s)" % (unit, block_name))
+        if _svc_wait_health(block_name, url, wait_s):
+            oplog("TTS-SVC ready %s" % unit)
+        else:
+            oplog("TTS-SVC %s chua san sang sau %ds" % (unit, wait_s))
+    except Exception as e:
+        oplog("TTS-SVC ensure %s error: %s" % (unit, e))
+
+
+def _svc_stop(block_name):
+    ent = TTS_LOCAL_SERVICES.get(block_name)
+    if not ent:
+        return
+    unit = ent[0]
+    try:
+        if not _svc_active(unit):
+            return
+        rc, _, err = run_cmd(["sudo", "-n", "systemctl", "stop", unit], timeout=90)
+        if rc == 0:
+            oplog("TTS-SVC stopped %s (block %s)" % (unit, block_name))
+        else:
+            oplog("TTS-SVC stop %s FAIL: %s" % (unit, (err or "")[-200:]))
+    except Exception as e:
+        oplog("TTS-SVC stop %s error: %s" % (unit, e))
+
+
+def tts_services_reconcile(selected_name):
+    """Dong bo service theo giong dang chon cho board (chay nen):
+    engine duoc chon thi bat, moi engine local khac thi tat."""
+    def _run():
+        for bname in TTS_LOCAL_SERVICES:
+            if bname != selected_name:
+                _svc_stop(bname)
+        if selected_name in TTS_LOCAL_SERVICES:
+            _svc_ensure_running(selected_name)
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def _tts_borrow_engine(block_name):
+    """Job render (MP3/thu vien) can engine local: bat neu dang tat.
+    Tra ve ten block phai tat lai sau job (khi khong phai giong dang chon)."""
+    if block_name not in TTS_LOCAL_SERVICES:
+        return ""
+    selected, _ = lib_tts_block()
+    _svc_ensure_running(block_name)
+    return "" if block_name == selected else block_name
+
+
+def _tts_release_engine(block_name):
+    if block_name:
+        _svc_stop(block_name)
+
+
 def lib_tts_block():
     _, data = read_config()
     name = (data.get("selected_module", {}) or {}).get("TTS", "")
@@ -1094,6 +1205,7 @@ def _mp3_run(job_id, title, content, provider="", voice="", speed=""):
     def upd(**kw):
         with MP3_LOCK:
             MP3_JOBS.setdefault(job_id, {}).update(kw)
+    borrowed = ""
     try:
         name, blk = lib_tts_block()
         if provider:
@@ -1114,6 +1226,7 @@ def _mp3_run(job_id, title, content, provider="", voice="", speed=""):
         if blk.get("type") != "openai":
             upd(state="error", error="Provider %s (type %s) chua ho tro tao MP3 tu Panel" % (name, blk.get("type")))
             return
+        borrowed = _tts_borrow_engine(name)
         chunks = lib_chunks(content)
         upd(state="running", done=0, total=len(chunks), error="")
         os.makedirs(MP3_DIR, exist_ok=True)
@@ -1166,7 +1279,9 @@ def _mp3_run(job_id, title, content, provider="", voice="", speed=""):
         shutil.rmtree(work, ignore_errors=True)
         upd(state="done", file=out_name)
         oplog("LIBRARY mp3 done: %s (%d doan)" % (out_name, len(chunks)))
+        _tts_release_engine(borrowed)
     except Exception as e:
+        _tts_release_engine(borrowed)
         upd(state="error", error=str(e))
         oplog("LIBRARY mp3 error %s: %s" % (job_id, e))
 
@@ -1190,6 +1305,7 @@ def _render_run(item_id):
     def upd(**kw):
         with RENDER_LOCK:
             RENDER_JOBS.setdefault(item_id, {}).update(kw)
+    borrowed = ""
     try:
         item = next((it for it in lib_load() if it.get("id") == item_id), None)
         if not item:
@@ -1199,6 +1315,7 @@ def _render_run(item_id):
         if blk.get("type") != "openai":
             upd(state="error", error="Provider %s (type %s) chua ho tro tao audio tu Panel" % (name, blk.get("type")))
             return
+        borrowed = _tts_borrow_engine(name)
         chunks = lib_chunks(item.get("content", ""))
         rel = "library_audio/%s/%s" % (item_id, lib_cache_key(item))
         d = os.path.join(os.path.dirname(CONFIG_PATH), rel)
@@ -1242,7 +1359,9 @@ def _render_run(item_id):
             upd(done=i + 1)
         upd(state="done")
         oplog("LIBRARY render done: %s (%d doan)" % (item.get("title"), len(chunks)))
+        _tts_release_engine(borrowed)
     except Exception as e:
+        _tts_release_engine(borrowed)
         upd(state="error", error=str(e))
         oplog("LIBRARY render error %s: %s" % (item_id, e))
 
