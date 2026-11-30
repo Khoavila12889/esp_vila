@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
@@ -292,6 +293,11 @@ class MainActivity : Activity() {
     private lateinit var tabBar: LinearLayout
     private var tabButtons: List<Button> = emptyList()
     private var currentTab = 0
+
+    // Van ban nhan qua Chia se / PROCESS_TEXT tu app khac (web, Zalo...)
+    // — duong dua chu vao app KHONG qua clipboard, vi HyperOS chan app
+    // cai ngoai doc clipboard (ke ca qua menu Dan cua he thong).
+    private var pendingImport: String? = null
     private val io = Executors.newCachedThreadPool()
     private val ui = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
@@ -302,6 +308,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleImportIntent(intent)
         val prefs = getSharedPreferences("nghepanel", Context.MODE_PRIVATE)
         val base = prefs.getString("base_url", "http://13.238.115.254:18090")!!
         api = Api(base)
@@ -310,6 +317,36 @@ class MainActivity : Activity() {
         bg {
             val ok = api.cookie.isNotEmpty() && api.authed()
             runUi { if (ok) showTabs() else showLogin(null) }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleImportIntent(intent)
+        if (pendingImport != null && ::content.isInitialized) {
+            selectTab(3)
+        }
+    }
+
+    private fun handleImportIntent(intent: Intent?) {
+        if (intent == null) return
+        val text = when (intent.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+            Intent.ACTION_PROCESS_TEXT ->
+                intent.getStringExtra(Intent.EXTRA_PROCESS_TEXT)
+            else -> null
+        }?.trim()
+        if (!text.isNullOrEmpty()) {
+            pendingImport = text
+            if (intent.action == Intent.ACTION_PROCESS_TEXT) {
+                // Tra lai nguyen van cho app nguon — chi lay ban sao.
+                val res = Intent()
+                res.putExtra(Intent.EXTRA_PROCESS_TEXT, text)
+                try {
+                    setResult(RESULT_OK, res)
+                } catch (e: Exception) {
+                }
+            }
         }
     }
 
@@ -515,7 +552,7 @@ class MainActivity : Activity() {
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(dp(22), dp(30), dp(22), dp(22))
         col.addView(label("🐮 Nghé Panel", 24f, Th.TEXT, true))
-        col.addView(label("Bản native v2.0.3 — quản trị bot Xiaozhi", 13f, Th.MUTED))
+        col.addView(label("Bản native v2.0.4 — quản trị bot Xiaozhi", 13f, Th.MUTED))
         col.addView(fieldLabel("Địa chỉ panel"))
         val urlIn = input("", api.base)
         col.addView(urlIn)
@@ -592,6 +629,7 @@ class MainActivity : Activity() {
         root.addView(tabBar)
         setContentView(root)
         selectTab(0)
+        if (pendingImport != null) selectTab(3)
     }
 
     private fun selectTab(i: Int) {
@@ -1297,6 +1335,13 @@ class MainActivity : Activity() {
         holder.addView(fieldLabel("Văn bản"))
         holder.addView(textIn)
         holder.addView(pasteButton(textIn))
+        val imp = pendingImport
+        if (imp != null) {
+            pendingImport = null
+            textIn.setText(imp)
+            textIn.setSelection(textIn.text.length)
+            toast("Đã nhận ${imp.length} ký tự được chia sẻ — kiểm tra rồi bấm Chuyển thành MP3")
+        }
         val provOptions = provs.map { it.name to it.name }
         val provSp = spinner(provOptions, provOptions.firstOrNull()?.first ?: "")
         holder.addView(fieldLabel("Nhà cung cấp giọng"))

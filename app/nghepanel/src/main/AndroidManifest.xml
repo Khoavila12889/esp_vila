@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="vn.goldenfarm.nghepanel"
-    android:versionCode="17"
-    android:versionName="2.0.3">
+    android:versionCode="18"
+    android:versionName="2.0.4">
 
     <!-- Xem ghi chu uses-sdk trong manifest Nghe2: thieu dong nay app
          bi Android chay o che do tuong thich man hinh co. -->
@@ -21,11 +21,24 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Nhan van ban chia se tu app khac (trinh duyet, Zalo...) —
+                 duong dua chu vao o Tao MP3 khong qua clipboard. -->
+            <intent-filter android:label="Gửi vào Nghé Panel">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter android:label="Gửi vào Nghé Panel">
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
     </application>
