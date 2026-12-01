@@ -46,8 +46,10 @@ import java.util.concurrent.Executors
  *  - Thu vien: GET /library (doc the libcard + MP3_PROVIDERS),
  *    /library/audio, /library/render, /library/voice, /library/add,
  *    /library/import, /library/delete.
- *  - Tao MP3: /library/mp3 + /library/mp3/status + /library/mp3/list
- *    + /library/mp3/file (nghe thu bang MediaPlayer, tai bang
+ *  - Tao MP3: /library/mp3 + /library/mp3/url (lay bai tu URL) +
+ *    /library/mp3/status + /library/mp3/parts + /library/mp3/part
+ *    (nghe tung doan trong luc render) + /library/mp3/list +
+ *    /library/mp3/file (nghe thu bang MediaPlayer, tai bang
  *    DownloadManager) + /library/mp3/delete.
  */
 
@@ -304,6 +306,16 @@ class MainActivity : Activity() {
     private var playingLabel: String = ""
     @Volatile private var pollToken = 0
 
+    // Nghe song song trong luc tao MP3: job render tung doan (part),
+    // doan nao xong nghe doan do; render xong thi file MP3 nam o danh sach.
+    private var streamJob: String = ""
+    private var streamNext: Int = 0
+    private var streamAvail: Int = 0
+    private var streamTotal: Int = 0
+    private var streamRenderDone: Boolean = false
+    private var streamStatus: TextView? = null
+    private var streamListHolder: LinearLayout? = null
+
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -552,7 +564,7 @@ class MainActivity : Activity() {
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(dp(22), dp(30), dp(22), dp(22))
         col.addView(label("🐮 Nghé Panel", 24f, Th.TEXT, true))
-        col.addView(label("Bản native v2.0.4 — quản trị bot Xiaozhi", 13f, Th.MUTED))
+        col.addView(label("Bản native v2.0.5 — quản trị bot Xiaozhi", 13f, Th.MUTED))
         col.addView(fieldLabel("Địa chỉ panel"))
         val urlIn = input("", api.base)
         col.addView(urlIn)
@@ -1335,6 +1347,9 @@ class MainActivity : Activity() {
         holder.addView(fieldLabel("Văn bản"))
         holder.addView(textIn)
         holder.addView(pasteButton(textIn))
+        val urlIn = input("https://… (báo, truyện)", "")
+        holder.addView(fieldLabel("Hoặc URL bài viết — có URL thì ưu tiên URL"))
+        holder.addView(urlIn)
         val imp = pendingImport
         if (imp != null) {
             pendingImport = null
@@ -1384,30 +1399,43 @@ class MainActivity : Activity() {
         holder.addView(fieldLabel("Tốc độ đọc"))
         holder.addView(speedSp)
         val status = label("", 13f, Th.MUTED)
+        val listHolder = LinearLayout(this)
+        listHolder.orientation = LinearLayout.VERTICAL
         val genBtn = bigButton("🎙 Chuyển thành MP3", Th.AURORA) {
+            val url = urlIn.text.toString().trim()
             val content = textIn.text.toString().trim()
-            if (content.length < 20) {
+            if (url.isEmpty() && content.length < 20) {
                 toast("Văn bản quá ngắn (tối thiểu 20 ký tự)")
             } else {
                 val form = mapOf(
                     "title" to titleIn.text.toString().trim(),
                     "content" to content,
+                    "url" to url,
                     "provider" to spinnerValue(provSp, provOptions),
                     "voice" to (if (voiceSp != null) spinnerValue(voiceSp!!, voiceOptions) else ""),
                     "speed" to spinnerValue(speedSp, speedOptions)
                 )
-                status.text = "Đang tạo MP3…"
+                status.text = if (url.isNotEmpty()) "Đang tải bài từ URL…" else "Đang tạo MP3…"
                 bg {
-                    val r = try { api.post("/library/mp3", form) } catch (e: Exception) { null }
+                    val r = try {
+                        api.post(if (url.isNotEmpty()) "/library/mp3/url" else "/library/mp3", form)
+                    } catch (e: Exception) { null }
                     runUi {
-                        val job = try {
-                            if (r != null && r.code == 200) JSONObject(r.body).optString("job") else ""
-                        } catch (e: Exception) { "" }
+                        val obj = try {
+                            if (r != null && r.code == 200) JSONObject(r.body) else null
+                        } catch (e: Exception) { null }
+                        val job = obj?.optString("job") ?: ""
                         if (job.isEmpty()) {
-                            status.text = "Tạo MP3 thất bại."
+                            val err = obj?.optString("error") ?: ""
+                            status.text = if (err.isNotEmpty()) "Lỗi: $err" else "Tạo MP3 thất bại."
                             toast("Tạo MP3 thất bại")
                         } else {
-                            pollMp3(job, status, holder)
+                            if (url.isNotEmpty()) {
+                                val t = obj?.optString("title") ?: ""
+                                if (t.isNotEmpty() && titleIn.text.isEmpty()) titleIn.setText(t)
+                                status.text = "Đã lấy bài ${obj?.optInt("chars") ?: 0} ký tự — đang tạo, đoạn nào xong nghe đoạn đó…"
+                            }
+                            startStream(job, status, listHolder)
                         }
                     }
                 }
@@ -1415,44 +1443,129 @@ class MainActivity : Activity() {
         }
         holder.addView(genBtn)
         holder.addView(status)
-        val listHolder = LinearLayout(this)
-        listHolder.orientation = LinearLayout.VERTICAL
+        holder.addView(smallButton("⏹ Dừng nghe") {
+            stopStream()
+            status.text = "Đã dừng nghe. File vẫn đang tạo trên server, xong sẽ hiện ở danh sách."
+        })
         holder.addView(listHolder)
         loadMp3List(listHolder)
     }
 
-    private fun pollMp3(job: String, status: TextView, holder: LinearLayout) {
+    // ------------------------------------------------- nghe song song MP3
+    private fun startStream(job: String, status: TextView, listHolder: LinearLayout) {
+        stopStream()
+        streamJob = job
+        streamStatus = status
+        streamListHolder = listHolder
+        watchJob(job)
+    }
+
+    private fun stopStream() {
+        streamJob = ""
+        streamNext = 0
+        streamAvail = 0
+        streamTotal = 0
+        streamRenderDone = false
+        if (playingLabel.startsWith("part:")) stopPlayer()
+    }
+
+    private fun watchJob(job: String) {
         val token = ++pollToken
         fun step() {
             ui.postDelayed({
-                if (token != pollToken || currentTab != 3) return@postDelayed
+                if (token != pollToken || currentTab != 3 || streamJob != job) return@postDelayed
                 bg {
                     val st = try {
-                        val r = api.get("/library/mp3/status?job=$job")
+                        val r = api.get("/library/mp3/parts?job=$job")
                         if (r.code == 200) JSONObject(r.body) else null
                     } catch (e: Exception) { null }
                     runUi {
-                        if (token != pollToken) return@runUi
+                        if (token != pollToken || streamJob != job) return@runUi
                         if (st == null) {
-                            status.text = "Mất kết nối khi chờ tạo MP3."
+                            streamStatus?.text = "Mất kết nối khi chờ tạo MP3."
                             return@runUi
                         }
+                        streamAvail = st.optInt("done")
+                        streamTotal = st.optInt("total")
                         when (st.optString("state")) {
                             "done" -> {
-                                status.text = "✅ Xong: ${st.optString("file")}"
-                                showMp3()
+                                streamRenderDone = true
+                                streamAvail = streamTotal
+                                when {
+                                    streamNext >= streamTotal && player == null ->
+                                        finishStream(st.optString("file"))
+                                    player != null && !playingLabel.startsWith("part:") -> step()
+                                    else -> {
+                                        streamStatus?.text =
+                                            "Đã tạo xong $streamTotal đoạn — đang nghe đoạn ${(streamNext + 1).coerceAtMost(streamTotal)}/$streamTotal"
+                                        advanceStream()
+                                    }
+                                }
                             }
-                            "error" -> status.text = "Lỗi: ${st.optString("error")}"
+                            "error" -> {
+                                streamStatus?.text = "Lỗi: ${st.optString("error")}"
+                                streamJob = ""
+                            }
                             else -> {
-                                status.text = "Đang tạo… ${st.optInt("done")}/${st.optInt("total")} đoạn"
+                                val listening = if (streamNext < streamAvail) streamNext + 1 else streamAvail
+                                streamStatus?.text =
+                                    "Đang tạo… $streamAvail/$streamTotal đoạn · đang nghe đoạn $listening"
+                                advanceStream()
                                 step()
                             }
                         }
                     }
                 }
-            }, 2000)
+            }, 1500)
         }
         step()
+    }
+
+    private fun advanceStream() {
+        if (streamJob.isEmpty() || player != null) return
+        if (streamNext >= streamAvail) return
+        val job = streamJob
+        val idx = streamNext
+        val url = "${api.base}/library/mp3/part?job=$job&i=$idx"
+        playPart(url, "part:$idx") {
+            if (streamJob != job) return@playPart
+            streamNext = idx + 1
+            when {
+                streamNext < streamAvail -> advanceStream()
+                streamRenderDone -> finishStream("")
+                else -> streamStatus?.text = "Đang chờ đoạn tiếp theo… $streamNext/$streamTotal"
+            }
+        }
+    }
+
+    private fun playPart(url: String, labelText: String, onDone: () -> Unit) {
+        stopPlayer()
+        try {
+            val mp = MediaPlayer()
+            player = mp
+            playingLabel = labelText
+            mp.setDataSource(this, Uri.parse(url), mapOf("Cookie" to api.cookie))
+            mp.setOnPreparedListener { it.start() }
+            mp.setOnCompletionListener { stopPlayer(); onDone() }
+            mp.setOnErrorListener { _, _, _ -> stopPlayer(); onDone(); true }
+            mp.prepareAsync()
+        } catch (e: Exception) {
+            onDone()
+        }
+    }
+
+    private fun finishStream(file: String) {
+        streamJob = ""
+        streamStatus?.text = if (file.isNotEmpty()) {
+            "✅ Xong: $file"
+        } else {
+            "✅ Đã nghe hết — file MP3 ở danh sách bên dưới"
+        }
+        toast("✅ MP3 đã tạo xong")
+        streamListHolder?.let { h ->
+            h.removeAllViews()
+            loadMp3List(h)
+        }
     }
 
     private fun loadMp3List(listHolder: LinearLayout) {
