@@ -49,6 +49,12 @@ SESSIONS = {}  # token -> expiry epoch
 
 SESSION_FILE = os.path.join(APP_DIR, "sessions.json")
 
+# [GF DIAG] Nhan log chan doan tu app dien thoai (Nghe2) — ghi file rieng,
+# chi nhan POST kem key, khong can dang nhap panel.
+DIAG_KEY = "nghe2diag-a0072d76a957f2ab"
+DIAG_LOG = os.path.join(APP_DIR, "diag.log")
+DIAG_MAX_BYTES = 512 * 1024
+
 
 def _save_sessions():
     try:
@@ -858,6 +864,19 @@ form:has(.preset-radio[value="chirp"]:checked) .custom-asr-fields{display:none}
 .mp3done .acts{display:flex;gap:8px;margin-top:10px}
 .mp3done .acts .dlbtn{flex:1}
 #mp3player{border-radius:10px;background:#171e2e;padding:6px;width:100%}
+.mp3tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
+.mp3tools input[type=search]{flex:1 1 160px;min-width:0}
+.mp3tools .mp3all{display:inline-flex;align-items:center;gap:6px;color:#aebbd2;font-size:14px;white-space:nowrap}
+.mp3tools .mp3count{color:#8fa1bd;font-size:13px;white-space:nowrap;margin-left:auto}
+.mp3tools .dlbtn:disabled{opacity:.45}
+.mp3row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  border-top:1px dashed #33456b;padding:10px 0}
+.mp3row .chk{flex:none;width:22px;height:22px;margin:0;accent-color:#22c55e}
+.mp3row .fname{flex:1 1 150px;min-width:0;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;font-size:14px}
+.mp3row .meta{color:#8fa1bd;font-size:12px}
+.mp3row .acts{display:flex;gap:8px;flex:none;flex-wrap:wrap}
+.mp3row.playing{background:#10241a;border-radius:8px;box-shadow:inset 0 0 0 1px #22c55e}
 
 /* ---------- Log ---------- */
 pre{background:#0a0f1c;border:1px solid #26314a;border-radius:8px;padding:10px;
@@ -1112,19 +1131,93 @@ def tts_services_reconcile(selected_name):
     threading.Thread(target=_run, daemon=True).start()
 
 
+# [GF TTS-SVC] Dem tham chieu job dang muon engine + gioi han 2 job song
+# song moi engine local. Truoc day moi job tu tat engine khi xong: job xong
+# som tat engine duoi chan job dang chay -> loi 111 Connection refused;
+# nhieu job song song cung khien engine tra 429. Nay chi job cuoi cung
+# moi tat engine, job thua 2 phai xep hang cho.
+_BORROW_LOCK = threading.Lock()
+_BORROW_COUNT = {}
+_BORROW_SEM = {}
+_BORROW_OWNED = set()
+
+
 def _tts_borrow_engine(block_name):
-    """Job render (MP3/thu vien) can engine local: bat neu dang tat.
-    Tra ve ten block phai tat lai sau job (khi khong phai giong dang chon)."""
+    """Job render (MP3/thu vien) can engine local: bat neu dang tat va
+    gioi han so job song song dung engine (khop max_streams cua engine).
+    Luon tra ve ten block de release doi xung, ke ca khi la giong dang chon."""
     if block_name not in TTS_LOCAL_SERVICES:
         return ""
     selected, _ = lib_tts_block()
+    sem = _BORROW_SEM.setdefault(block_name, threading.Semaphore(2))
+    sem.acquire()
+    with _BORROW_LOCK:
+        _BORROW_COUNT[block_name] = _BORROW_COUNT.get(block_name, 0) + 1
+        if block_name != selected:
+            _BORROW_OWNED.add(block_name)
     _svc_ensure_running(block_name)
-    return "" if block_name == selected else block_name
+    return block_name
 
 
 def _tts_release_engine(block_name):
-    if block_name:
+    if not block_name:
+        return
+    last = False
+    owned = False
+    with _BORROW_LOCK:
+        n = _BORROW_COUNT.get(block_name, 0) - 1
+        if n > 0:
+            _BORROW_COUNT[block_name] = n
+        else:
+            _BORROW_COUNT.pop(block_name, None)
+            last = True
+            owned = block_name in _BORROW_OWNED
+            _BORROW_OWNED.discard(block_name)
+    sem = _BORROW_SEM.get(block_name)
+    if sem:
+        try:
+            sem.release()
+        except ValueError:
+            pass
+    if last and owned:
         _svc_stop(block_name)
+
+
+def _tts_speech(name, blk, text, timeout=900, attempts=4):
+    """Goi API TTS cho 1 doan, retry khi engine dang khoi dong / 429 / loi mang."""
+    payload = {"model": blk.get("model"), "input": text,
+               "voice": blk.get("voice"),
+               "response_format": (blk.get("format") or "mp3")}
+    try:
+        payload["speed"] = float(blk.get("speed", 1))
+    except Exception:
+        pass
+    body = json.dumps(payload).encode("utf-8")
+    headers = {"Content-Type": "application/json",
+               "Authorization": "Bearer %s" % blk.get("api_key", "")}
+    last = None
+    for attempt in range(attempts):
+        try:
+            req = urllib.request.Request(blk.get("api_url"), data=body, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code == 429 or 500 <= e.code < 600:
+                time.sleep(2 + attempt * 2)
+                continue
+            raise
+        except Exception as e:
+            last = e
+            try:
+                if name in TTS_LOCAL_SERVICES:
+                    _svc_ensure_running(name)
+            except Exception:
+                pass
+            time.sleep(2 + attempt * 2)
+    if isinstance(last, urllib.error.HTTPError) and last.code == 429:
+        raise RuntimeError("Nha cung cap giong dang ban/gioi han (429) sau %d lan thu; thu lai sau it phut." % attempts)
+    raise last if last else RuntimeError("TTS loi khong ro")
 
 
 def lib_tts_block():
@@ -1200,12 +1293,87 @@ MP3_DIR = os.path.join(APP_DIR, "mp3")
 MP3_JOBS = {}
 MP3_LOCK = threading.Lock()
 
+# [GF MP3 AUTOCLEAN] File da nghe thu (inline=1) nhung khong tai se tu xoa
+# sau ~5 phut ke tu lan nghe thu cuoi. File da tai (khong inline) duoc mien.
+MP3_STATE_FILE = os.path.join(APP_DIR, "mp3_state.json")
+MP3_STATE = {}
+MP3_STATE_LOCK = threading.Lock()
+MP3_PREVIEW_TTL = 300  # giay
+
+
+def _mp3_state_load():
+    global MP3_STATE
+    try:
+        with open(MP3_STATE_FILE, "r", encoding="utf-8") as f:
+            MP3_STATE = json.load(f) or {}
+    except Exception:
+        MP3_STATE = {}
+
+
+def _mp3_state_save():
+    try:
+        tmp = MP3_STATE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(MP3_STATE, f)
+        os.replace(tmp, MP3_STATE_FILE)
+    except Exception:
+        pass
+
+
+def mp3_mark(name, preview=False, download=False):
+    now = time.time()
+    with MP3_STATE_LOCK:
+        st = MP3_STATE.get(name) or {}
+        changed = False
+        if preview and now - float(st.get("preview_at") or 0) > 10:
+            st["preview_at"] = now
+            changed = True
+        if download and not st.get("downloaded"):
+            st["downloaded"] = True
+            changed = True
+        if changed:
+            MP3_STATE[name] = st
+            _mp3_state_save()
+
+
+def _mp3_sweeper():
+    while True:
+        try:
+            time.sleep(30)
+            now = time.time()
+            with MP3_STATE_LOCK:
+                changed = False
+                for name in list(MP3_STATE.keys()):
+                    st = MP3_STATE.get(name) or {}
+                    fp = os.path.join(MP3_DIR, name)
+                    if not os.path.exists(fp):
+                        MP3_STATE.pop(name, None)
+                        changed = True
+                        continue
+                    pv = st.get("preview_at")
+                    if pv and not st.get("downloaded") \
+                            and now - float(pv) > MP3_PREVIEW_TTL:
+                        try:
+                            os.unlink(fp)
+                            oplog("LIBRARY mp3 autoclean: %s "
+                                  "(nghe thu, khong tai)" % name)
+                        except OSError:
+                            pass
+                        MP3_STATE.pop(name, None)
+                        changed = True
+                if changed:
+                    _mp3_state_save()
+        except Exception:
+            pass
+
+
 
 def _mp3_run(job_id, title, content, provider="", voice="", speed=""):
     def upd(**kw):
         with MP3_LOCK:
             MP3_JOBS.setdefault(job_id, {}).update(kw)
     borrowed = ""
+    work = ""
     try:
         name, blk = lib_tts_block()
         if provider:
@@ -1234,18 +1402,7 @@ def _mp3_run(job_id, title, content, provider="", voice="", speed=""):
         os.makedirs(work, exist_ok=True)
         names = []
         for i, text in enumerate(chunks):
-            payload = {"model": blk.get("model"), "input": text,
-                       "voice": blk.get("voice"), "response_format": (blk.get("format") or "mp3")}
-            try:
-                payload["speed"] = float(blk.get("speed", 1))
-            except Exception:
-                pass
-            req = urllib.request.Request(
-                blk.get("api_url"), data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json",
-                         "Authorization": "Bearer %s" % blk.get("api_key", "")})
-            with urllib.request.urlopen(req, timeout=900) as r:
-                audio = r.read()
+            audio = _tts_speech(name, blk, text)
             fn = "part-%03d.mp3" % i
             with open(os.path.join(work, fn), "wb") as f:
                 f.write(audio)
@@ -1282,6 +1439,8 @@ def _mp3_run(job_id, title, content, provider="", voice="", speed=""):
         _tts_release_engine(borrowed)
     except Exception as e:
         _tts_release_engine(borrowed)
+        if work:
+            shutil.rmtree(work, ignore_errors=True)
         upd(state="error", error=str(e))
         oplog("LIBRARY mp3 error %s: %s" % (job_id, e))
 
@@ -1329,18 +1488,7 @@ def _render_run(item_id):
             if os.path.exists(ogg) and os.path.getsize(ogg) > 1024:
                 upd(done=i + 1)
                 continue
-            payload = {"model": blk.get("model"), "input": text,
-                       "voice": blk.get("voice"), "response_format": (blk.get("format") or "mp3")}
-            try:
-                payload["speed"] = float(blk.get("speed", 1))
-            except Exception:
-                pass
-            req = urllib.request.Request(
-                blk.get("api_url"), data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json",
-                         "Authorization": "Bearer %s" % blk.get("api_key", "")})
-            with urllib.request.urlopen(req, timeout=900) as r:
-                audio = r.read()
+            audio = _tts_speech(name, blk, text)
             tmpn = "chunk-%03d.tmp.mp3" % i
             tmp_local = "/tmp/panel-render-%s-%03d.mp3" % (item_id, i)
             with open(tmp_local, "wb") as f:
@@ -1449,28 +1597,122 @@ function pollMp3(btn, job){
   var st = document.getElementById('mp3status');
   fetch('/library/mp3/status?job='+encodeURIComponent(job)).then(function(r){ return r.json(); }).then(function(j){
     if(j.state === 'running'){ st.textContent = 'Đang tạo... '+j.done+'/'+j.total+' đoạn'; setTimeout(function(){ pollMp3(btn, job); }, 1500); }
-    else if(j.state === 'done'){ st.innerHTML = '<span class="mp3done">Xong!<span class="fname">'+j.file+'</span><span class="acts"><button type="button" class="dlbtn blue" data-file="'+j.file+'" onclick="playMp3(this)">\u25b6 Nghe thử</button><a class="dlbtn" href="/library/mp3/file?name='+encodeURIComponent(j.file)+'">\u2b07 Tải về</a></span></span>'; btn.disabled = false; var pp = document.getElementById('mp3player'); if(pp){ pp.src = '/library/mp3/file?inline=1&name='+encodeURIComponent(j.file); pp.load(); } loadMp3List(); }
+    else if(j.state === 'done'){ st.innerHTML = '<span class="mp3done">Xong!<span class="fname">'+mp3Esc(j.file)+'</span><span class="acts"><button type="button" class="dlbtn blue" data-file="'+mp3Esc(j.file)+'" onclick="playMp3(this)">\u25b6 Nghe thử</button><a class="dlbtn" href="/library/mp3/file?name='+encodeURIComponent(j.file)+'">\u2b07 Tải về</a></span></span>'; btn.disabled = false; loadMp3List(true); }
     else { st.textContent = 'Lỗi: '+(j.error||j.state); btn.disabled = false; }
   }).catch(function(e){ st.textContent = 'Lỗi: '+e; btn.disabled = false; });
+}
+var MP3_FILES = null, MP3_SEL = {}, MP3_FILTER = '', MP3_PLAYING = '', MP3_FTIMER = 0;
+function mp3Esc(s){
+  return String(s).replace(/[&<>"']/g, function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+  });
+}
+function mp3NoAccent(s){
+  s = String(s).toLowerCase();
+  try { s = s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d'); } catch(e){}
+  return s;
+}
+function mp3Visible(){
+  var q = mp3NoAccent(MP3_FILTER), out = [];
+  (MP3_FILES || []).forEach(function(f){
+    if(!q || mp3NoAccent(f.name).indexOf(q) >= 0) out.push(f);
+  });
+  return out;
+}
+function mp3MarkPlaying(name){
+  var rows = document.querySelectorAll('#mp3list .mp3row');
+  for(var i=0;i<rows.length;i++){ rows[i].classList.toggle('playing', rows[i].dataset.name === name); }
 }
 function playMp3(el){
   var name = el.dataset.name || el.dataset.file;
   var p = document.getElementById('mp3player');
+  if(!name || !p) return;
+  if(MP3_PLAYING === name && !p.paused){ p.pause(); MP3_PLAYING = ''; mp3MarkPlaying(''); return; }
+  MP3_PLAYING = name;
+  if(p.getAttribute('src') !== '/library/mp3/file?inline=1&name='+encodeURIComponent(name)){ p.pause(); }
   p.src = '/library/mp3/file?inline=1&name='+encodeURIComponent(name);
   p.style.display = 'block';
-  p.play();
+  mp3MarkPlaying(name);
+  var pr = p.play(); if(pr && pr.catch) pr.catch(function(){});
 }
-function loadMp3List(){
-  fetch('/library/mp3/list').then(function(r){ return r.json(); }).then(function(j){
-    var h = '';
-    if(j.files && j.files.length){
-      h = '<h3>Đã tạo</h3>';
-      j.files.forEach(function(f){
-        h += '<div class="audiorow"><span class="fname">'+f.name+' <span class="meta">('+f.size_kb+' KB)</span></span><span class="acts"><button type="button" class="dlbtn blue" data-name="'+f.name+'" onclick="playMp3(this)">\u25b6 Nghe</button><a class="dlbtn" href="/library/mp3/file?name='+encodeURIComponent(f.name)+'">\u2b07 Tải</a><button type="button" class="dlbtn del" data-name="'+f.name+'" onclick="delMp3(this)">Xoá</button></span></div>';
-      });
-    }
-    document.getElementById('mp3list').innerHTML = h;
+function mp3Toggle(cb){
+  if(cb.checked) MP3_SEL[cb.dataset.name] = true; else delete MP3_SEL[cb.dataset.name];
+  mp3UpdateTools();
+}
+function mp3SelectAll(cb){
+  mp3Visible().forEach(function(f){
+    if(cb.checked) MP3_SEL[f.name] = true; else delete MP3_SEL[f.name];
+  });
+  mp3Render();
+}
+function mp3UpdateTools(){
+  var files = mp3Visible();
+  var sel = files.filter(function(f){ return MP3_SEL[f.name]; }).length;
+  var c = document.getElementById('mp3count');
+  if(c) c.textContent = sel ? (sel+' đã chọn') : (files.length+' file');
+  var d = document.getElementById('mp3delbtn');
+  if(d){ d.disabled = !sel; d.textContent = sel ? ('Xoá đã chọn ('+sel+')') : 'Xoá đã chọn'; }
+  var a = document.getElementById('mp3selall');
+  if(a){ a.checked = files.length > 0 && sel === files.length; a.indeterminate = sel > 0 && sel < files.length; }
+}
+function mp3Filter(v){
+  MP3_FILTER = v || '';
+  clearTimeout(MP3_FTIMER);
+  MP3_FTIMER = setTimeout(mp3Render, 120);
+}
+function mp3Render(){
+  var box = document.getElementById('mp3list');
+  if(!box) return;
+  var all = MP3_FILES || [], files = mp3Visible();
+  if(!all.length){ box.innerHTML = '<p class="small">Chưa có file MP3 nào.</p>'; mp3UpdateTools(); return; }
+  var h = '<h3>Đã tạo ('+all.length+')</h3>';
+  if(!files.length) h += '<p class="small">Không có file khớp bộ lọc.</p>';
+  files.forEach(function(f){
+    var ck = MP3_SEL[f.name] ? ' checked' : '';
+    var pl = (MP3_PLAYING === f.name) ? ' playing' : '';
+    var n = mp3Esc(f.name);
+    h += '<div class="mp3row'+pl+'" data-name="'+n+'">'
+       + '<input type="checkbox" class="chk" data-name="'+n+'"'+ck+' onchange="mp3Toggle(this)">'
+       + '<span class="fname">'+n+' <span class="meta">('+f.size_kb+' KB)</span></span>'
+       + '<span class="acts"><button type="button" class="dlbtn blue" data-name="'+n+'" onclick="playMp3(this)">\u25b6 Nghe</button>'
+       + '<a class="dlbtn" href="/library/mp3/file?name='+encodeURIComponent(f.name)+'">\u2b07 Tải</a>'
+       + '<button type="button" class="dlbtn del" data-name="'+n+'" onclick="delMp3(this)">Xoá</button></span></div>';
+  });
+  box.innerHTML = h;
+  mp3UpdateTools();
+}
+function loadMp3List(force){
+  if(MP3_FILES && !force){ mp3Render(); return; }
+  fetch('/library/mp3/list', {cache:'no-store'}).then(function(r){ return r.json(); }).then(function(j){
+    MP3_FILES = (j.files || []);
+    var keep = {};
+    MP3_FILES.forEach(function(f){ if(MP3_SEL[f.name]) keep[f.name] = true; });
+    MP3_SEL = keep;
+    mp3Render();
   }).catch(function(e){});
+}
+function delMp3(btn){
+  var name = btn.dataset.name;
+  if(name && confirm('Xoá file này?\\n'+name)) mp3Delete([name]);
+}
+function mp3DeleteSelected(){
+  var names = mp3Visible().filter(function(f){ return MP3_SEL[f.name]; }).map(function(f){ return f.name; });
+  if(names.length && confirm('Xoá '+names.length+' file đã chọn?')) mp3Delete(names);
+}
+function mp3Delete(names){
+  fetch('/library/mp3/delete', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body:'names='+encodeURIComponent(names.join('\\n'))})
+    .then(function(r){ return r.json(); }).then(function(j){
+      var gone = (j && j.removed) ? j.removed : names, del = {};
+      gone.forEach(function(n){ del[n] = true; delete MP3_SEL[n]; });
+      if(MP3_PLAYING && del[MP3_PLAYING]){
+        var p = document.getElementById('mp3player');
+        if(p){ p.pause(); p.removeAttribute('src'); p.style.display = 'none'; }
+        MP3_PLAYING = '';
+      }
+      MP3_FILES = (MP3_FILES || []).filter(function(f){ return !del[f.name]; });
+      mp3Render();
+    }).catch(function(e){ alert('Lỗi xoá: '+e); });
 }
 function armBtn(btn){
   if(btn.dataset.armed) return true;
@@ -1573,6 +1815,11 @@ def render_library():
                  "<p><button type='button' class='abtn' onclick='startMp3(this)'>\U0001f399 Chuyển thành MP3</button> "
                  "<span id='mp3status'></span></p>"
                  "<audio id='mp3player' controls preload='none' style='display:none;width:100%;margin:6px 0'></audio>"
+                 "<div class='mp3tools'>"
+                 "<input type='search' id='mp3filter' placeholder='Lọc theo tên file...' oninput='mp3Filter(this.value)'>"
+                 "<label class='mp3all'><input type='checkbox' id='mp3selall' onchange='mp3SelectAll(this)'> Chọn tất cả</label>"
+                 "<button type='button' class='dlbtn del' id='mp3delbtn' disabled onclick='mp3DeleteSelected()'>Xoá đã chọn</button>"
+                 "<span class='mp3count' id='mp3count'></span></div>"
                  "<div id='mp3list'></div></div>")
     _, cfg = read_config()
     provs = []
@@ -1996,8 +2243,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "not found"}, status=404)
                 return
             if qs.get("inline", [""])[0] == "1":
+                mp3_mark(name, preview=True)
                 self.send_audio_file(fp, "mp3", False, 0)
                 return
+            mp3_mark(name, download=True)
             with open(fp, "rb") as f:
                 data = f.read()
             self.send_response(200)
@@ -2029,6 +2278,35 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if path == "/diag":
+            qs = parse_qs(urlparse(self.path).query)
+            if qs.get("k", [""])[0] != DIAG_KEY:
+                self.send_json({"ok": False, "error": "bad key"}, status=403)
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+            except Exception:
+                length = 0
+            raw = ""
+            if length > 0:
+                raw = self.rfile.read(min(length, 65536)).decode("utf-8", "replace")
+            try:
+                stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+                with open(DIAG_LOG, "a", encoding="utf-8") as f:
+                    for line in raw.splitlines()[:50]:
+                        f.write("%s %s %s\n" % (stamp, self.client_address[0], line[:500]))
+                try:
+                    if os.path.getsize(DIAG_LOG) > DIAG_MAX_BYTES:
+                        with open(DIAG_LOG, "r", encoding="utf-8") as f:
+                            tail = f.read()[-DIAG_MAX_BYTES // 2:]
+                        with open(DIAG_LOG, "w", encoding="utf-8") as f:
+                            f.write(tail)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+            self.send_json({"ok": True})
+            return
         if path == "/login":
             form = self.read_form()
             if check_password(form.get("password", "")):
@@ -2164,12 +2442,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/library/mp3/delete":
             form = self.read_form()
-            name = os.path.basename(form.get("name", ""))
-            fp = os.path.join(MP3_DIR, name)
-            if name.endswith(".mp3") and os.path.exists(fp):
-                os.unlink(fp)
-                oplog("LIBRARY mp3 delete: %s" % name)
-            self.send_json({"ok": True})
+            raw = form.get("names", "") or form.get("name", "")
+            removed = []
+            for part in re.split(r"[\n,]+", raw):
+                name = os.path.basename(part.strip())
+                if not name.endswith(".mp3"):
+                    continue
+                fp = os.path.join(MP3_DIR, name)
+                if os.path.exists(fp):
+                    try:
+                        os.unlink(fp)
+                        removed.append(name)
+                    except OSError:
+                        pass
+            if removed:
+                oplog("LIBRARY mp3 delete: %d file (%s)" % (
+                    len(removed), ", ".join(removed[:5])))
+            self.send_json({"ok": True, "removed": removed})
             return
         if path == "/library/render":
             form = self.read_form()
@@ -2191,6 +2480,8 @@ def main():
     except Exception as e:
         print("Không đọc được auth file %s: %s" % (AUTH_FILE, e), flush=True)
         sys.exit(1)
+    _mp3_state_load()
+    threading.Thread(target=_mp3_sweeper, daemon=True).start()
     server = ThreadingHTTPServer((BIND_HOST, PORT), Handler)
     print("Xiaozhi panel listening on %s:%d (config=%s, dry_run=%s)" % (BIND_HOST, PORT, CONFIG_PATH, DRY_RUN), flush=True)
     oplog("PANEL start bind=%s:%d config=%s dry_run=%s" % (BIND_HOST, PORT, CONFIG_PATH, DRY_RUN))
