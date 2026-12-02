@@ -106,6 +106,7 @@ class WsClient(
     private val rnd = SecureRandom()
     @Volatile private var lastRxMs = 0L
     @Volatile private var lastPingMs = 0L
+    @Volatile private var sendFailStreak = 0
 
     fun connect(host: String, port: Int, path: String, headers: Map<String, String>) {
         val s = Socket()
@@ -253,9 +254,17 @@ class WsClient(
                 o.write(masked)
                 o.flush()
             }
+            sendFailStreak = 0
         } catch (e: Exception) {
-            AppLog.log("WS SEND FAIL op=$opcode: ${e.message}")
-            forceDead("Lỗi gửi dữ liệu: ${e.message}")
+            // 1.8.7 giet ket noi ngay o loi gui dau tien -> mot loi gui
+            // thoang qua (vd viet vao socket vua bi server dong) lam chet
+            // ca phien khoe. 1.8.8: chi ghi log + dem; 5 loi lien tiep
+            // moi coi la chet, con lai de heartbeat (50s khong nhan)
+            // quyet dinh.
+            sendFailStreak++
+            AppLog.log("WS SEND FAIL op=$opcode ${e::class.simpleName}: ${e.message} streak=$sendFailStreak")
+            RemoteDiag.log("WS SEND FAIL op=$opcode ${e::class.simpleName}: ${e.message} streak=$sendFailStreak")
+            if (sendFailStreak >= 5) forceDead("Gửi lỗi $sendFailStreak lần liên tiếp")
         }
     }
 
@@ -298,6 +307,7 @@ class WsClient(
         if (!running) return
         running = false
         AppLog.log("WS DEAD: $reason")
+        RemoteDiag.log("WS DEAD: $reason")
         try {
             socket?.close()
         } catch (e: Exception) {
@@ -411,8 +421,8 @@ object AppLog {
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.8.7 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
-        RemoteDiag.log("APP START v1.8.7 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
+        log("=== APP START v1.8.8 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        RemoteDiag.log("APP START v1.8.8 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
     }
 
     fun log(msg: String) {
@@ -824,6 +834,7 @@ class MainActivity : Activity() {
     @Volatile private var state = State.DISCONNECTED
     @Volatile private var destroyed = false
     @Volatile private var reconnectScheduled = false
+    @Volatile private var connGen = 0
     private var ws: WsClient? = null
     @Volatile private var sessionId: String? = null
     private var encoder: OpusEncoder? = null
@@ -1680,19 +1691,32 @@ class MainActivity : Activity() {
     private fun connectAsync() {
         if (state == State.CONNECTING || state == State.IDLE || state == State.LISTENING || state == State.SPEAKING) return
         setState(State.CONNECTING)
+        val gen = synchronized(this) { ++connGen }
+        try {
+            ws?.close()
+        } catch (e: Exception) {
+        }
         val t = Thread {
             try {
                 val client = WsClient(
-                    onText = { handleText(it) },
-                    onBinary = { data -> decoder?.packetQueue?.offer(data) },
+                    onText = { if (gen == connGen) handleText(it) },
+                    onBinary = { data -> if (gen == connGen) decoder?.packetQueue?.offer(data) },
                     onClosed = { reason ->
-                        sessionId = null
-                        AppLog.log("WS CLOSED: $reason")
-                        releasePlaybackLocksNow()
-                        if (!destroyed) {
-                            setState(State.DISCONNECTED)
-                            appendTranscript("\n[Ngắt kết nối: $reason]\n")
-                            scheduleReconnect()
+                        if (gen != connGen) {
+                            // Ket noi cu bao dong tre: tuyet doi khong dung
+                            // vao phien cua ket noi moi (1.8.7 thieu chan nay
+                            // nen phien moi vua len da bi xoa sessionId).
+                            AppLog.log("WS CLOSED (ket noi cu, bo qua): $reason")
+                        } else {
+                            sessionId = null
+                            AppLog.log("WS CLOSED: $reason")
+                            RemoteDiag.log("WS CLOSED: $reason")
+                            releasePlaybackLocksNow()
+                            if (!destroyed) {
+                                setState(State.DISCONNECTED)
+                                appendTranscript("\n[Ngắt kết nối: $reason]\n")
+                                scheduleReconnect()
+                            }
                         }
                     }
                 )
@@ -1717,7 +1741,7 @@ class MainActivity : Activity() {
                 client.sendText(hello.toString())
             } catch (e: Exception) {
                 AppLog.log("WS CONNECT FAIL: ${e.message}")
-                if (!destroyed) {
+                if (!destroyed && gen == connGen) {
                     setState(State.DISCONNECTED)
                     appendTranscript("\n[Không nối được server: ${e.message}]\n")
                     scheduleReconnect()
@@ -1749,6 +1773,7 @@ class MainActivity : Activity() {
                 "hello" -> {
                     sessionId = o.optString("session_id")
                     AppLog.log("HELLO session=$sessionId")
+                    RemoteDiag.log("HELLO session=$sessionId")
                     val ap = o.optJSONObject("audio_params")
                     val sr = ap?.optInt("sample_rate", 24000) ?: 24000
                     val ch = ap?.optInt("channels", 1) ?: 1
@@ -1898,7 +1923,10 @@ class MainActivity : Activity() {
         }
         val sid = sessionId ?: run {
             AppLog.log("LISTEN blocked: sessionId null (chua co phien)")
-            Toast.makeText(this, "Chưa có phiên làm việc — đợi app nối lại", Toast.LENGTH_SHORT).show()
+            RemoteDiag.log("LISTEN blocked: sessionId null")
+            Toast.makeText(this, "Mất phiên — app đang nối lại, thử lại sau vài giây", Toast.LENGTH_SHORT).show()
+            setState(State.DISCONNECTED)
+            connectAsync()
             return
         }
         val enc = encoder ?: return
@@ -2048,6 +2076,10 @@ class MainActivity : Activity() {
         if (state == State.SPEAKING) abortSpeaking()
         val sid = sessionId ?: run {
             AppLog.log("TEXT blocked: sessionId null (chua co phien)")
+            RemoteDiag.log("TEXT blocked: sessionId null")
+            Toast.makeText(this, "Mất phiên — app đang nối lại, gửi lại sau vài giây", Toast.LENGTH_SHORT).show()
+            setState(State.DISCONNECTED)
+            connectAsync()
             return
         }
         val o = JSONObject()
