@@ -452,8 +452,8 @@ object AppLog {
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.9.0 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
-        RemoteDiag.log("APP START v1.9.0 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
+        log("=== APP START v1.9.1 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        RemoteDiag.log("APP START v1.9.1 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
     }
 
     fun log(msg: String) {
@@ -512,7 +512,7 @@ class EqView(context: android.content.Context) : View(context) {
         val barW = width / (barCount * 2f)
         val maxH = height * 0.92f
         for (i in 0 until barCount) {
-            val wobble = 0.55f + 0.45f * kotlin.math.sin(tick * 0.55 + phases[i]).toFloat()
+            val wobble = 0.78f + 0.22f * kotlin.math.sin(tick * 0.55 + phases[i]).toFloat()
             val h = (maxH * (0.12f + 0.88f * level) * wobble).coerceAtLeast(3f)
             val x = barW * (i * 2f + 0.5f)
             canvas.drawRoundRect(
@@ -620,6 +620,9 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
     @Volatile var priming = true
     @Volatile var primeEvents = 0
     @Volatile var lastLevel: Float = 0f
+    @Volatile var framesWritten = 0L
+    private val levelQueue = java.util.concurrent.ConcurrentLinkedQueue<Pair<Long, Float>>()
+    private var lastDecayMs = 0L
     private var primeStartMs = 0L
     private var lastPacketMs = System.currentTimeMillis()
 
@@ -737,8 +740,10 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
                         ob.limit(info.offset + info.size)
                         ob.get(data)
                         framesDecoded++
-                        // Muc am luong khoi PCM vua giai ma — EqView (song
-                        // nhac) doc qua lastLevel.
+                        // Muc am luong cua khoi PCM nay — gan voi vi tri
+                        // cuoi cua no trong dong phat; song nhac se lay
+                        // theo playback head o cuoi vong lap (dong bo thoi
+                        // gian phat that, khong phai luc giai ma).
                         var sumSqL = 0.0
                         var iL = 0
                         while (iL + 1 < data.size) {
@@ -748,15 +753,15 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
                             iL += 2
                         }
                         val nL = data.size / 2
-                        if (nL > 0) {
-                            val rmsL = Math.sqrt(sumSqL / nL) / 32768.0
-                            lastLevel =
-                                lastLevel * 0.55f + (rmsL * 2.2).coerceIn(0.0, 1.0).toFloat() * 0.45f
-                        }
+                        val chunkLevel = if (nL > 0) {
+                            (Math.sqrt(sumSqL / nL) / 32768.0 * 2.2).coerceIn(0.0, 1.0).toFloat()
+                        } else 0f
                         try {
                             track?.write(data, 0, data.size)
                         } catch (e: Exception) {
                         }
+                        framesWritten += data.size / 2
+                        levelQueue.offer(framesWritten to chunkLevel)
                     }
                     c.releaseOutputBuffer(outIdx, false)
                     outIdx = c.dequeueOutputBuffer(info, 0)
@@ -776,7 +781,29 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
                         } catch (e: Exception) {
                         }
                         track = buildTrack(r)
+                        framesWritten = 0L
+                        levelQueue.clear()
                     }
+                }
+                // Dong bo song nhac theo vi tri PHAT that (playback head):
+                // giai ma chay truoc tieng nghe duoc ca doan dem ~2s, nen
+                // muc am chi duoc "nha" khi head phat toi dung khoi do.
+                try {
+                    val head = track?.playbackHeadPosition?.toLong() ?: 0L
+                    var lv = levelQueue.peek()
+                    while (lv != null && head >= lv.first) {
+                        levelQueue.poll()
+                        lastLevel = lv.second
+                        lv = levelQueue.peek()
+                    }
+                    if (head >= framesWritten) {
+                        val nowD = System.currentTimeMillis()
+                        if (nowD - lastDecayMs > 120) {
+                            lastLevel *= 0.75f
+                            lastDecayMs = nowD
+                        }
+                    }
+                } catch (ex: Exception) {
                 }
             } catch (e: Exception) {
                 if (!running) break
@@ -788,6 +815,9 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
         packetQueue.clear()
         priming = true
         primeStartMs = 0L
+        framesWritten = 0L
+        levelQueue.clear()
+        lastLevel = 0f
         try {
             track?.pause()
             track?.flush()
@@ -927,6 +957,7 @@ class MainActivity : Activity() {
     @Volatile private var destroyed = false
     @Volatile private var reconnectScheduled = false
     @Volatile private var connGen = 0
+    @Volatile private var musicPlaying = false
     private var ws: WsClient? = null
     @Volatile private var sessionId: String? = null
     private var encoder: OpusEncoder? = null
@@ -966,6 +997,7 @@ class MainActivity : Activity() {
     private lateinit var talkButton: Button
     private lateinit var playBar: LinearLayout
     private lateinit var eqView: EqView
+    private lateinit var stopBtn: Button
     private lateinit var inputField: EditText
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -1301,7 +1333,7 @@ class MainActivity : Activity() {
         eqView = EqView(this)
         eqView.levelProvider = { decoder?.lastLevel ?: 0f }
         playBar.addView(eqView, LinearLayout.LayoutParams(0, dp(36), 1f))
-        val stopBtn = Button(this)
+        stopBtn = Button(this)
         stopBtn.text = "🔇"
         stopBtn.textSize = 18f
         stopBtn.isAllCaps = false
@@ -1451,6 +1483,10 @@ class MainActivity : Activity() {
         }
         if (::playBar.isInitialized) {
             playBar.visibility = if (state == State.SPEAKING) View.VISIBLE else View.GONE
+        }
+        if (::stopBtn.isInitialized) {
+            stopBtn.visibility =
+                if (state == State.SPEAKING && musicPlaying) View.VISIBLE else View.GONE
         }
     }
 
@@ -1810,6 +1846,7 @@ class MainActivity : Activity() {
                             AppLog.log("WS CLOSED (ket noi cu, bo qua): $reason")
                         } else {
                             sessionId = null
+                            musicPlaying = false
                             AppLog.log("WS CLOSED: $reason")
                             RemoteDiag.log("WS CLOSED: $reason")
                             releasePlaybackLocksNow()
@@ -1886,6 +1923,12 @@ class MainActivity : Activity() {
                     if (text.isNotBlank()) {
                         if (text.trimStart().startsWith("%")) {
                             AppLog.log("STT marker skipped: $text")
+                            // Marker phat nhac/radio: icon loa tat tieng chi
+                            // hien khi dang phat cac luong nay.
+                            if (text.contains("play_music") || text.contains("play_radio")) {
+                                musicPlaying = true
+                                runOnUiThread { refreshUi() }
+                            }
                         } else {
                             AppLog.log("STT: $text")
                             appendUserLine(text)
@@ -1905,6 +1948,7 @@ class MainActivity : Activity() {
                             if (text.isNotBlank()) appendReplySentence(text)
                         }
                         "stop" -> {
+                            musicPlaying = false
                             closeReply()
                             AppLog.log("TTS STOP framesIn=${decoder?.framesIn} decoded=${decoder?.framesDecoded} oversize=${decoder?.oversizeDrops} primes=${decoder?.primeEvents}")
                             abandonAudioFocus()
@@ -2155,6 +2199,7 @@ class MainActivity : Activity() {
     }
 
     private fun abortSpeaking() {
+        musicPlaying = false
         val o = JSONObject()
         sessionId?.let { o.put("session_id", it) }
         o.put("type", "abort")
