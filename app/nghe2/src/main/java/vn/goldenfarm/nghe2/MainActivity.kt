@@ -104,9 +104,12 @@ class WsClient(
     @Volatile private var running = false
     private val sendLock = Object()
     private val rnd = SecureRandom()
+    @Volatile private var lastRxMs = 0L
+    @Volatile private var lastPingMs = 0L
 
     fun connect(host: String, port: Int, path: String, headers: Map<String, String>) {
         val s = Socket()
+        s.keepAlive = true
         s.connect(InetSocketAddress(host, port), 12000)
         socket = s
         val input = s.getInputStream()
@@ -140,6 +143,9 @@ class WsClient(
         val statusLine = head.toString().lineSequence().firstOrNull() ?: ""
         if (!statusLine.contains("101")) throw IOException("Bắt tay WebSocket thất bại: $statusLine")
         running = true
+        lastRxMs = System.currentTimeMillis()
+        lastPingMs = 0L
+        startHeartbeat()
         val t = Thread { readLoop(input) }
         t.isDaemon = true
         t.start()
@@ -185,6 +191,7 @@ class WsClient(
                         payload[i] = (payload[i].toInt() xor maskKey[i % 4].toInt()).toByte()
                     }
                 }
+                lastRxMs = System.currentTimeMillis()
                 when (opcode) {
                     0, 1, 2 -> {
                         if (opcode != 0) {
@@ -247,7 +254,8 @@ class WsClient(
                 o.flush()
             }
         } catch (e: Exception) {
-            // Ben nhan dong se bao loi qua onClosed
+            AppLog.log("WS SEND FAIL op=$opcode: ${e.message}")
+            forceDead("Lỗi gửi dữ liệu: ${e.message}")
         }
     }
 
@@ -257,6 +265,44 @@ class WsClient(
             socket?.close()
         } catch (e: Exception) {
         }
+    }
+
+    // Nhip tim: ping moi 20s; qua 50s khong nhan duoc bat ky frame nao
+    // (ke ca pong) thi coi nhu ket noi da chet — dong han va bao onClosed
+    // de lop tren noi lai tu dau, tranh trang thai "xanh gia" khi duong
+    // mang chet im lang (socket cu van mo cuc bo nhung goi khong di duoc).
+    private fun startHeartbeat() {
+        val t = Thread {
+            while (running) {
+                try {
+                    Thread.sleep(5000)
+                } catch (e: Exception) {
+                }
+                if (!running) break
+                val now = System.currentTimeMillis()
+                if (now - lastPingMs >= 20000) {
+                    lastPingMs = now
+                    sendFrame(9, ByteArray(0))
+                }
+                if (now - lastRxMs > 50000) {
+                    forceDead("Mất phản hồi server quá 50s — nối lại")
+                    break
+                }
+            }
+        }
+        t.isDaemon = true
+        t.start()
+    }
+
+    private fun forceDead(reason: String) {
+        if (!running) return
+        running = false
+        AppLog.log("WS DEAD: $reason")
+        try {
+            socket?.close()
+        } catch (e: Exception) {
+        }
+        onClosed(reason)
     }
 }
 
@@ -365,8 +411,8 @@ object AppLog {
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.8.6 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
-        RemoteDiag.log("APP START v1.8.6 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
+        log("=== APP START v1.8.7 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        RemoteDiag.log("APP START v1.8.7 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
     }
 
     fun log(msg: String) {
@@ -480,6 +526,16 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
     @Volatile var framesIn = 0
     @Volatile var framesDecoded = 0
     @Volatile var oversizeDrops = 0
+    // Dem chong giat (jitter buffer): gom du so goi moi dua vao giai ma,
+    // tao "goi dem" ~360ms hap thu rung mang; het sach goi >1.5s thi
+    // dem lai cho luong tieng tiep theo. Cau ngan thi cho toi da 350ms.
+    private val prebufferPackets = 6
+    private val primeTimeoutMs = 350L
+    private val reprimeEmptyMs = 1500L
+    @Volatile var priming = true
+    @Volatile var primeEvents = 0
+    private var primeStartMs = 0L
+    private var lastPacketMs = System.currentTimeMillis()
 
     fun start(): Boolean {
         return try {
@@ -529,11 +585,11 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setBufferSizeInBytes(maxOf(minBuf * 4, rate * 2))
+            .setBufferSizeInBytes(maxOf(minBuf * 4, rate * 4))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         t.play()
-        AppLog.log("TRACK rate=$rate buf=${maxOf(minBuf * 4, rate * 2)}")
+        AppLog.log("TRACK rate=$rate buf=${maxOf(minBuf * 4, rate * 4)}")
         return t
     }
 
@@ -546,7 +602,30 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
                     val buf = c.getInputBuffer(inIdx)
                     if (buf != null) {
                         buf.clear()
-                        val pkt = packetQueue.poll()
+                        if (priming) {
+                            val q = packetQueue.size
+                            if (q >= prebufferPackets) {
+                                priming = false
+                                primeEvents++
+                                AppLog.log("DEC primed q=$q")
+                            } else if (q > 0 && primeStartMs > 0L &&
+                                System.currentTimeMillis() - primeStartMs > primeTimeoutMs
+                            ) {
+                                priming = false
+                                primeEvents++
+                                AppLog.log("DEC prime timeout q=$q")
+                            }
+                            if (q == 0) primeStartMs = 0L
+                            else if (primeStartMs == 0L) primeStartMs = System.currentTimeMillis()
+                        } else if (packetQueue.isEmpty() &&
+                            System.currentTimeMillis() - lastPacketMs > reprimeEmptyMs
+                        ) {
+                            priming = true
+                            primeStartMs = 0L
+                            AppLog.log("DEC re-prime: queue rong >${reprimeEmptyMs}ms")
+                        }
+                        val pkt = if (priming) null else packetQueue.poll()
+                        if (pkt != null) lastPacketMs = System.currentTimeMillis()
                         var n = 0
                         if (pkt != null) {
                             if (pkt.size <= buf.remaining()) {
@@ -605,6 +684,8 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
 
     fun flushPlayback() {
         packetQueue.clear()
+        priming = true
+        primeStartMs = 0L
         try {
             track?.pause()
             track?.flush()
@@ -1699,7 +1780,7 @@ class MainActivity : Activity() {
                         }
                         "stop" -> {
                             closeReply()
-                            AppLog.log("TTS STOP framesIn=${decoder?.framesIn} decoded=${decoder?.framesDecoded} oversize=${decoder?.oversizeDrops}")
+                            AppLog.log("TTS STOP framesIn=${decoder?.framesIn} decoded=${decoder?.framesDecoded} oversize=${decoder?.oversizeDrops} primes=${decoder?.primeEvents}")
                             abandonAudioFocus()
                             scheduleLocksRelease()
                             if (state == State.SPEAKING) setState(State.IDLE)
@@ -1714,13 +1795,16 @@ class MainActivity : Activity() {
 
     private fun initDecoder(sampleRate: Int, channels: Int) {
         if (decoder == null) {
-            val d = OpusDecoder(sampleRate, channels)
+            // Server khai 24000 trong hello nhung stream TTS thuc te la
+            // 48000 (codec bao format-change o moi phien chay) — mo thang
+            // 48000 de khoi dung lai AudioTrack giua chung gay giat dau cau.
+            val d = OpusDecoder(48000, channels)
             decoderOk = d.start()
             decoder = d
             AppLog.log("DECODER init ok=$decoderOk name=${d.codecName} outRate=${d.outRate}")
             setDiag(
                 "Opus nghe: " + (if (decoderOk) "OK (${d.codecName})" else "KHÔNG DÙNG ĐƯỢC") +
-                    " • $sampleRate Hz"
+                    " • 48000 Hz (server khai $sampleRate)"
             )
         }
     }
@@ -1781,7 +1865,7 @@ class MainActivity : Activity() {
             State.LISTENING -> stopListening()
             State.SPEAKING -> abortSpeaking()
             State.DISCONNECTED -> connectAsync()
-            State.CONNECTING -> { }
+            State.CONNECTING -> AppLog.log("TALK: bo qua vi dang CONNECTING")
         }
     }
 
@@ -1812,7 +1896,11 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Máy thiếu bộ mã hoá Opus — hãy gõ lệnh chữ", Toast.LENGTH_LONG).show()
             return
         }
-        val sid = sessionId ?: return
+        val sid = sessionId ?: run {
+            AppLog.log("LISTEN blocked: sessionId null (chua co phien)")
+            Toast.makeText(this, "Chưa có phiên làm việc — đợi app nối lại", Toast.LENGTH_SHORT).show()
+            return
+        }
         val enc = encoder ?: return
         listenSeq++
         uplinkOpen = false
@@ -1958,7 +2046,10 @@ class MainActivity : Activity() {
             return
         }
         if (state == State.SPEAKING) abortSpeaking()
-        val sid = sessionId ?: return
+        val sid = sessionId ?: run {
+            AppLog.log("TEXT blocked: sessionId null (chua co phien)")
+            return
+        }
         val o = JSONObject()
         o.put("session_id", sid)
         o.put("type", "listen")
