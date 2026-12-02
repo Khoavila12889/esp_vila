@@ -107,6 +107,8 @@ class WsClient(
     @Volatile private var lastRxMs = 0L
     @Volatile private var lastPingMs = 0L
     @Volatile private var sendFailStreak = 0
+    private val writeQueue = LinkedBlockingQueue<Pair<Int, ByteArray>>()
+    private var writerThread: Thread? = null
 
     fun connect(host: String, port: Int, path: String, headers: Map<String, String>) {
         val s = Socket()
@@ -147,6 +149,10 @@ class WsClient(
         lastRxMs = System.currentTimeMillis()
         lastPingMs = 0L
         startHeartbeat()
+        val wt = Thread { writerLoop() }
+        wt.isDaemon = true
+        writerThread = wt
+        wt.start()
         val t = Thread { readLoop(input) }
         t.isDaemon = true
         t.start()
@@ -227,7 +233,30 @@ class WsClient(
 
     fun sendBinary(data: ByteArray) = sendFrame(2, data)
 
+    // Moi ghi socket deu qua MOT luong ghi duy nhat: caller (ke ca UI
+    // thread) chi day vao hang doi roi quay ra ngay. Day la fix goc cua
+    // "go chu khong phan hoi": lenh go/Gui chay tren UI thread bi Android
+    // chan ghi mang (NetworkOnMainThreadException) — ban <=1.8.6 nuot loi
+    // nen lenh mat hut, 1.8.7 bien no thanh ngat phien. Ca lenh listen
+    // start (op=1, UI thread) cung bi tuong tu; nhac van chay vi stop gui
+    // tu luong nen va server tu ASR khi nhan stop + am thanh da stream.
     fun sendFrame(opcode: Int, payload: ByteArray) {
+        if (!running) return
+        writeQueue.offer(opcode to payload)
+    }
+
+    private fun writerLoop() {
+        while (running) {
+            val item = try {
+                writeQueue.take()
+            } catch (e: Exception) {
+                break
+            }
+            writeFrameNow(item.first, item.second)
+        }
+    }
+
+    private fun writeFrameNow(opcode: Int, payload: ByteArray) {
         val o = out ?: return
         try {
             val mask = ByteArray(4)
@@ -270,6 +299,7 @@ class WsClient(
 
     fun close() {
         running = false
+        writerThread?.interrupt()
         try {
             socket?.close()
         } catch (e: Exception) {
@@ -306,6 +336,7 @@ class WsClient(
     private fun forceDead(reason: String) {
         if (!running) return
         running = false
+        writerThread?.interrupt()
         AppLog.log("WS DEAD: $reason")
         RemoteDiag.log("WS DEAD: $reason")
         try {
@@ -421,8 +452,8 @@ object AppLog {
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.8.8 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
-        RemoteDiag.log("APP START v1.8.8 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
+        log("=== APP START v1.9.0 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        RemoteDiag.log("APP START v1.9.0 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
     }
 
     fun log(msg: String) {
@@ -444,6 +475,50 @@ object AppLog {
             if (f.exists()) f.readText() else "(chua co log)"
         } catch (e: Exception) {
             "(loi doc log: ${e.message})"
+        }
+    }
+}
+
+// Song nhac: 5 cot nhay theo muc am luong PCM that cua decoder — hien
+// khi Nghe dang phat (nhac/doc truyen/noi) kem nut tat tieng.
+class EqView(context: android.content.Context) : View(context) {
+    var levelProvider: () -> Float = { 0f }
+    private val eqPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = NgTheme.CYAN }
+    private val barCount = 5
+    private val phases = doubleArrayOf(0.0, 1.3, 2.1, 0.7, 1.8)
+    private var tick = 0
+    private val runner = object : Runnable {
+        override fun run() {
+            if (visibility == View.VISIBLE) {
+                tick++
+                invalidate()
+                postDelayed(this, 90)
+            }
+        }
+    }
+
+    override fun onVisibilityChanged(changedView: View, vis: Int) {
+        super.onVisibilityChanged(changedView, vis)
+        if (vis == View.VISIBLE) {
+            post(runner)
+        } else {
+            removeCallbacks(runner)
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val level = levelProvider().coerceIn(0f, 1f)
+        val barW = width / (barCount * 2f)
+        val maxH = height * 0.92f
+        for (i in 0 until barCount) {
+            val wobble = 0.55f + 0.45f * kotlin.math.sin(tick * 0.55 + phases[i]).toFloat()
+            val h = (maxH * (0.12f + 0.88f * level) * wobble).coerceAtLeast(3f)
+            val x = barW * (i * 2f + 0.5f)
+            canvas.drawRoundRect(
+                x, (height - h) / 2f, x + barW, (height + h) / 2f,
+                barW / 2f, barW / 2f, eqPaint
+            )
         }
     }
 }
@@ -544,6 +619,7 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
     private val reprimeEmptyMs = 1500L
     @Volatile var priming = true
     @Volatile var primeEvents = 0
+    @Volatile var lastLevel: Float = 0f
     private var primeStartMs = 0L
     private var lastPacketMs = System.currentTimeMillis()
 
@@ -661,6 +737,22 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
                         ob.limit(info.offset + info.size)
                         ob.get(data)
                         framesDecoded++
+                        // Muc am luong khoi PCM vua giai ma — EqView (song
+                        // nhac) doc qua lastLevel.
+                        var sumSqL = 0.0
+                        var iL = 0
+                        while (iL + 1 < data.size) {
+                            val svL = (data[iL].toInt() and 0xFF) or (data[iL + 1].toInt() shl 8)
+                            val sL = svL.toShort().toInt()
+                            sumSqL += sL.toDouble() * sL
+                            iL += 2
+                        }
+                        val nL = data.size / 2
+                        if (nL > 0) {
+                            val rmsL = Math.sqrt(sumSqL / nL) / 32768.0
+                            lastLevel =
+                                lastLevel * 0.55f + (rmsL * 2.2).coerceIn(0.0, 1.0).toFloat() * 0.45f
+                        }
                         try {
                             track?.write(data, 0, data.size)
                         } catch (e: Exception) {
@@ -872,6 +964,8 @@ class MainActivity : Activity() {
     private lateinit var transcriptView: TextView
     private lateinit var scrollView: ScrollView
     private lateinit var talkButton: Button
+    private lateinit var playBar: LinearLayout
+    private lateinit var eqView: EqView
     private lateinit var inputField: EditText
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -1195,6 +1289,31 @@ class MainActivity : Activity() {
         scrollView.addView(transcriptView)
         root.addView(scrollView, scrollLp)
 
+        // Thanh "dang phat": song nhac theo am luong that + nut tat tieng.
+        // Chi hien khi SPEAKING (Nghe dang noi / phat nhac / doc truyen).
+        playBar = LinearLayout(this)
+        playBar.orientation = LinearLayout.HORIZONTAL
+        playBar.gravity = Gravity.CENTER_VERTICAL
+        val playBarLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(44)
+        )
+        playBarLp.topMargin = dp(10)
+        eqView = EqView(this)
+        eqView.levelProvider = { decoder?.lastLevel ?: 0f }
+        playBar.addView(eqView, LinearLayout.LayoutParams(0, dp(36), 1f))
+        val stopBtn = Button(this)
+        stopBtn.text = "🔇"
+        stopBtn.textSize = 18f
+        stopBtn.isAllCaps = false
+        stopBtn.background = NgTheme.glass(dp(12).toFloat(), 1)
+        stopBtn.pressable()
+        stopBtn.setOnClickListener { abortSpeaking() }
+        val stopLp = LinearLayout.LayoutParams(dp(56), dp(44))
+        stopLp.leftMargin = dp(8)
+        playBar.addView(stopBtn, stopLp)
+        playBar.visibility = View.GONE
+        root.addView(playBar, playBarLp)
+
         talkButton = Button(this)
         talkButton.text = "🎙 Bấm để nói"
         talkButton.textSize = 19f
@@ -1243,27 +1362,6 @@ class MainActivity : Activity() {
         )
         sendLp.leftMargin = dp(8)
         row.addView(sendBtn, sendLp)
-        val logBtn = Button(this)
-        logBtn.text = "📋 Log"
-        logBtn.isAllCaps = false
-        logBtn.setTextColor(NgTheme.TEXT)
-        logBtn.background = NgTheme.glass(dp(12).toFloat(), 1)
-        logBtn.pressable()
-        logBtn.setOnClickListener {
-            val txt = AppLog.readAll()
-            try {
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("Nghe2 log", txt))
-                Toast.makeText(this, "Đã chép log (${txt.length} ký tự) — dán vào chat gửi Muse", Toast.LENGTH_LONG).show()
-            } catch (e: Exception) {
-                Toast.makeText(this, "Lỗi chép log: ${e.message}", Toast.LENGTH_LONG).show()
-            }
-        }
-        val logLp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        )
-        logLp.leftMargin = dp(8)
-        row.addView(logBtn, logLp)
         root.addView(row, rowLp)
 
         setContentView(root)
@@ -1350,6 +1448,9 @@ class MainActivity : Activity() {
         talkButton.background = NgTheme.button(btnColors, dp(18).toFloat())
         if (::buffaloView.isInitialized) {
             buffaloView.background = NgTheme.ring(ringColors)
+        }
+        if (::playBar.isInitialized) {
+            playBar.visibility = if (state == State.SPEAKING) View.VISIBLE else View.GONE
         }
     }
 
