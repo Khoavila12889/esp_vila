@@ -452,8 +452,8 @@ object AppLog {
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.9.4 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
-        RemoteDiag.log("APP START v1.9.4 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
+        log("=== APP START v1.9.5 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        RemoteDiag.log("APP START v1.9.5 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
     }
 
     fun log(msg: String) {
@@ -1015,6 +1015,12 @@ class MainActivity : Activity() {
     @Volatile private var reconnectScheduled = false
     @Volatile private var connGen = 0
     @Volatile private var musicPlaying = false
+    // [1.9.5] Che do tro chuyen lien tuc kieu Gemini Live: bam nut 1
+    // lan -> nghe che do "auto" (server tu nhan biet khi noi xong),
+    // Nghe tra loi xong app tu mo nghe tiep; bam nut lan nua moi ket
+    // thuc. hfGen chan cac lich mo-nghe-lai cu sau khi da ket thuc.
+    @Volatile private var handsFree = false
+    @Volatile private var hfGen = 0
     private var ws: WsClient? = null
     @Volatile private var sessionId: String? = null
     private var encoder: OpusEncoder? = null
@@ -1404,15 +1410,19 @@ class MainActivity : Activity() {
         }
 
         statusView = TextView(this)
-        statusView.text = "⚪ Chưa kết nối"
-        statusView.textSize = 15f
-        statusView.setTextColor(NgTheme.TEXT)
+        // [1.9.5] Trang thai chi con den LED: xanh = da ket noi,
+        // do = mat ket noi, vang = dang ket noi. Bo han dong chu trang
+        // thai va dong thong so Opus/Hz theo yeu cau giao dien gon.
+        statusView.text = "●"
+        statusView.textSize = 26f
+        statusView.setTextColor(Color.parseColor("#ef4444"))
         statusView.gravity = Gravity.CENTER
         statusView.setPadding(0, dp(8), 0, 0)
         root.addView(statusView)
 
         diagView = TextView(this)
         diagView.text = ""
+        diagView.visibility = View.GONE
         diagView.textSize = 11f
         diagView.setTextColor(NgTheme.MUTED)
         diagView.gravity = Gravity.CENTER
@@ -1572,11 +1582,11 @@ class MainActivity : Activity() {
                 intArrayOf(NgTheme.AMBER, NgTheme.AMBER)
             )
             State.IDLE -> Quad(
-                "🟢 Đã kết nối • sẵn sàng", "🎙 Bấm để nói",
+                "", if (handsFree) "⏹ Kết thúc trò chuyện" else "🎙 Bấm để nói",
                 NgTheme.AURORA, NgTheme.AURORA
             )
             State.LISTENING -> Quad(
-                "🔴 Đang nghe… nói xong bấm Gửi câu lệnh", "⏹ Gửi câu lệnh",
+                "", if (handsFree) "🔴 Đang nghe… chạm để kết thúc" else "⏹ Gửi câu lệnh",
                 intArrayOf(NgTheme.PINK, NgTheme.RED),
                 intArrayOf(NgTheme.PINK, NgTheme.PINK)
             )
@@ -1586,7 +1596,15 @@ class MainActivity : Activity() {
                 intArrayOf(NgTheme.CYAN, NgTheme.CYAN)
             )
         }
-        statusView.text = status
+        // [1.9.5] LED trang thai: do = mat ket noi, vang = dang ket
+        // noi, xanh = da ket noi (moi trang thai con lai).
+        statusView.setTextColor(
+            when (state) {
+                State.DISCONNECTED -> Color.parseColor("#ef4444")
+                State.CONNECTING -> NgTheme.AMBER
+                else -> Color.parseColor("#22c55e")
+            }
+        )
         talkButton.text = btnText
         talkButton.background = NgTheme.button(btnColors, dp(18).toFloat())
         if (::buffaloView.isInitialized) {
@@ -1622,7 +1640,9 @@ class MainActivity : Activity() {
     }
 
     private fun setDiag(text: String) {
-        runOnUiThread { diagView.text = text }
+        // [1.9.5] Dong thong so ky thuat khong con hien tren giao dien;
+        // giu lai trong log cuc bo de chan doan khi can.
+        AppLog.log("DIAG: $text")
     }
 
     private fun appendTranscript(text: String) {
@@ -1977,6 +1997,8 @@ class MainActivity : Activity() {
                         } else {
                             sessionId = null
                             musicPlaying = false
+                            handsFree = false
+                            hfGen++
                             AppLog.log("WS CLOSED: $reason")
                             RemoteDiag.log("WS CLOSED: $reason")
                             releasePlaybackLocksNow()
@@ -2072,7 +2094,8 @@ class MainActivity : Activity() {
                             RemoteDiag.log("TTS START | ${decoder?.diagStats() ?: "no-dec"}")
                             requestAudioFocus()
                             acquirePlaybackLocks()
-                            if (state == State.IDLE) setState(State.SPEAKING)
+                            if (state == State.LISTENING) stopMicOnly()
+                            if (state == State.IDLE || state == State.LISTENING) setState(State.SPEAKING)
                         }
                         "sentence_start" -> {
                             val text = o.optString("text")
@@ -2086,6 +2109,20 @@ class MainActivity : Activity() {
                             abandonAudioFocus()
                             scheduleLocksRelease()
                             if (state == State.SPEAKING) setState(State.IDLE)
+                            // [1.9.5] Tro chuyen lien tuc: Nghe noi xong
+                            // thi tu mo nghe lai sau 700ms (neu anh chua
+                            // bam ket thuc — hfGen doi la huy lich nay).
+                            if (handsFree) {
+                                val gen = ++hfGen
+                                lockHandler.postDelayed({
+                                    if (handsFree && gen == hfGen &&
+                                        state == State.IDLE && sessionId != null
+                                    ) {
+                                        AppLog.log("HANDSFREE: tu mo nghe lai")
+                                        startListening(auto = true)
+                                    }
+                                }, 700)
+                            }
                         }
                     }
                 }
@@ -2163,9 +2200,21 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------
     private fun onTalkButton() {
         when (state) {
-            State.IDLE -> startListening()
-            State.LISTENING -> stopListening()
-            State.SPEAKING -> abortSpeaking()
+            State.IDLE -> {
+                // Bam 1 lan: vao che do tro chuyen lien tuc (nghe auto).
+                handsFree = true
+                startListening(auto = true)
+            }
+            State.LISTENING -> {
+                handsFree = false
+                hfGen++
+                stopListening()
+            }
+            State.SPEAKING -> {
+                handsFree = false
+                hfGen++
+                abortSpeaking()
+            }
             State.DISCONNECTED -> connectAsync()
             State.CONNECTING -> AppLog.log("TALK: bo qua vi dang CONNECTING")
         }
@@ -2188,7 +2237,7 @@ class MainActivity : Activity() {
         return encoderOk
     }
 
-    private fun startListening() {
+    private fun startListening(auto: Boolean = false) {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7)
             Toast.makeText(this, "Cần quyền micro để ra lệnh bằng giọng nói", Toast.LENGTH_SHORT).show()
@@ -2286,11 +2335,30 @@ class MainActivity : Activity() {
         start.put("session_id", sid)
         start.put("type", "listen")
         start.put("state", "start")
-        start.put("mode", "manual")
+        start.put("mode", if (auto) "auto" else "manual")
         sendJson(start)
         uplinkOpen = true
         AppLog.log("LISTEN START sent")
         setState(State.LISTENING)
+    }
+
+    // [1.9.5] Tat mic cuc bo KHONG gui listen stop: dung khi server da
+    // tu ket thuc luot (che do auto) va bat dau tra loi — gui stop nua
+    // se danh nhau voi luot dang chay. Mic tat trong luc Nghe noi cung
+    // tranh vong tieng loa vao mic (dien thoai khong co AEC).
+    private fun stopMicOnly() {
+        recording = false
+        try {
+            recorder?.stop()
+        } catch (e: Exception) {
+        }
+        try {
+            recorder?.release()
+        } catch (e: Exception) {
+        }
+        recorder = null
+        uplinkOpen = false
+        AppLog.log("MIC off (server da nhan luot, che do auto)")
     }
 
     private fun stopListening() {
