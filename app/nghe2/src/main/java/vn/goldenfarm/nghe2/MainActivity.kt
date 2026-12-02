@@ -452,8 +452,8 @@ object AppLog {
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.9.3 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
-        RemoteDiag.log("APP START v1.9.3 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
+        log("=== APP START v1.9.4 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        RemoteDiag.log("APP START v1.9.4 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
     }
 
     fun log(msg: String) {
@@ -1049,8 +1049,16 @@ class MainActivity : Activity() {
     // hoac dau phat AudioTrack dung im >4s du van con goi cho giai ma,
     // thi tu thoat ve IDLE + ghi log day du — thay vi dung o nut "Dung"
     // mai khong phat duoc tieng (su co cau "blue" 2026-12-02 21:03).
+    // [1.9.4] SUA LAI DIEU KIEN: ban 1.9.3 ban nham 3 luot lien tiep
+    // (21:53-21:55) vi server gui "tts start" TRUOC khi LLM/tool chay
+    // xong — chua co goi nao trong >6s la BINH THUONG khi LLM cham, va
+    // sau khi phat xong cung khong con goi nao trong luc cho "stop".
+    // Chi cuu khi: (a) DA tung nhan goi trong luot nay roi dung han
+    // >20s, hang doi rong va loa da phat het du lieu; hoac (b) dau phat
+    // dung im >4s du con goi cho giai ma (ket decoder/track that).
     private val watchdogHandler = Handler(Looper.getMainLooper())
     @Volatile private var speakingSinceMs = 0L
+    @Volatile private var speakingStartRx = 0
     @Volatile private var lastHeadPos = -1L
     @Volatile private var headStuckTicks = 0
     private val watchdogRunnable = object : Runnable {
@@ -1069,12 +1077,14 @@ class MainActivity : Activity() {
                     headStuckTicks = 0
                     lastHeadPos = head
                 }
-                val stuckNoFrames = noFrameMs > 6000L &&
-                    now - speakingSinceMs > 6000L && d.packetQueue.isEmpty()
+                val framesThisTurn = d.packetsReceived - speakingStartRx
+                val stalledAfterFrames = framesThisTurn > 0 &&
+                    noFrameMs > 20000L && d.packetQueue.isEmpty() &&
+                    d.framesWritten > 0L && head >= d.framesWritten
                 val stuckHead = headStuckTicks >= 4
-                if (stuckNoFrames || stuckHead) {
-                    val reason = if (stuckNoFrames) {
-                        "no-frames ${noFrameMs}ms"
+                if (stalledAfterFrames || stuckHead) {
+                    val reason = if (stalledAfterFrames) {
+                        "stalled-after-frames ${noFrameMs}ms"
                     } else {
                         "head-stuck head=$head wr=${d.framesWritten}"
                     }
@@ -1600,6 +1610,7 @@ class MainActivity : Activity() {
         state = s
         if (s == State.SPEAKING) {
             speakingSinceMs = System.currentTimeMillis()
+            speakingStartRx = decoder?.packetsReceived ?: 0
             lastHeadPos = -1L
             headStuckTicks = 0
             watchdogHandler.removeCallbacks(watchdogRunnable)
