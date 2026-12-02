@@ -452,8 +452,8 @@ object AppLog {
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.9.1 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
-        RemoteDiag.log("APP START v1.9.1 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
+        log("=== APP START v1.9.2 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        RemoteDiag.log("APP START v1.9.2 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
     }
 
     fun log(msg: String) {
@@ -824,6 +824,33 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
             track?.play()
         } catch (e: Exception) {
         }
+    }
+
+    // Cat tieng dang phat MOT CACH EM: ha am luong dan xuong 0 trong
+    // ~130ms roi moi flush. Flush thang khi dang phat (nhat la nhac, bien
+    // do lon) cat cut song am giua chung -> tieng "bup" o loa (anh phan
+    // anh 2026-12-02: bam noi khi dang phat nhac thi loa bup).
+    fun fadeOutAndFlush() {
+        val t = track
+        if (t == null) {
+            flushPlayback()
+            return
+        }
+        Thread {
+            try {
+                val steps = 6
+                for (i in 1..steps) {
+                    t.setVolume(1f - i.toFloat() / steps)
+                    Thread.sleep(22)
+                }
+            } catch (e: Exception) {
+            }
+            flushPlayback()
+            try {
+                t.setVolume(1f)
+            } catch (e: Exception) {
+            }
+        }.start()
     }
 
     fun stop() {
@@ -2204,7 +2231,7 @@ class MainActivity : Activity() {
         sessionId?.let { o.put("session_id", it) }
         o.put("type", "abort")
         sendJson(o)
-        decoder?.flushPlayback()
+        decoder?.fadeOutAndFlush()
         closeReply()
         setState(State.IDLE)
     }
