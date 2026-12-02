@@ -452,8 +452,8 @@ object AppLog {
 
     fun init(dir: File) {
         file = File(dir, "nghe2-log.txt")
-        log("=== APP START v1.9.2 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
-        RemoteDiag.log("APP START v1.9.2 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
+        log("=== APP START v1.9.3 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT} ===")
+        RemoteDiag.log("APP START v1.9.3 model=${android.os.Build.MODEL} sdk=${android.os.Build.VERSION.SDK_INT}")
     }
 
     fun log(msg: String) {
@@ -621,6 +621,11 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
     @Volatile var primeEvents = 0
     @Volatile var lastLevel: Float = 0f
     @Volatile var framesWritten = 0L
+    // [1.9.3] Dem goi am thanh NHAN DUOC tu server (o dau vao, truoc ca
+    // hang doi giai ma) + moc thoi gian goi cuoi — phan biet "server
+    // khong gui" voi "app nhan du nhung khong phat duoc".
+    @Volatile var packetsReceived = 0
+    @Volatile var lastPacketRxMs = 0L
     private val levelQueue = java.util.concurrent.ConcurrentLinkedQueue<Pair<Long, Float>>()
     private var lastDecayMs = 0L
     private var primeStartMs = 0L
@@ -712,6 +717,7 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
                             priming = true
                             primeStartMs = 0L
                             AppLog.log("DEC re-prime: queue rong >${reprimeEmptyMs}ms")
+                            RemoteDiag.log("DEC re-prime: queue rong >${reprimeEmptyMs}ms | ${diagStats()}")
                         }
                         val pkt = if (priming) null else packetQueue.poll()
                         if (pkt != null) lastPacketMs = System.currentTimeMillis()
@@ -773,6 +779,7 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
                         outRate
                     }
                     AppLog.log("DEC format changed: outRate $outRate -> $r")
+                    RemoteDiag.log("DEC format changed: outRate $outRate -> $r")
                     if (r > 0 && r != outRate) {
                         outRate = r
                         try {
@@ -810,6 +817,28 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
             }
         }
     }
+
+    // [1.9.3] Anh chup trang thai phat am gui kem log chan doan.
+    fun headFrames(): Long = try {
+        track?.playbackHeadPosition?.toLong() ?: -1L
+    } catch (e: Exception) {
+        -1L
+    }
+
+    fun trackPlayState(): Int = try {
+        track?.playState ?: -1
+    } catch (e: Exception) {
+        -1
+    }
+
+    fun underrunCount(): Int = try {
+        track?.underrunCount ?: -1
+    } catch (e: Exception) {
+        -1
+    }
+
+    fun diagStats(): String =
+        "rx=$packetsReceived in=$framesIn dec=$framesDecoded wr=$framesWritten head=${headFrames()} q=${packetQueue.size} priming=$priming primes=$primeEvents under=${underrunCount()} tstate=${trackPlayState()} oversize=$oversizeDrops"
 
     fun flushPlayback() {
         packetQueue.clear()
@@ -865,6 +894,7 @@ class OpusDecoder(private val sampleRate: Int, private val channels: Int) {
         }
         codec = null
         AppLog.log("DEC stop framesIn=$framesIn decoded=$framesDecoded oversize=$oversizeDrops outRate=$outRate")
+        RemoteDiag.log("DEC stop | ${diagStats()}")
         try {
             track?.stop()
         } catch (e: Exception) {
@@ -1013,6 +1043,50 @@ class MainActivity : Activity() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private val lockHandler = Handler(Looper.getMainLooper())
+
+    // [1.9.3] Watchdog cho trang thai SPEAKING: neu server ngung gui goi
+    // am thanh >6s ma app van o "Dang noi" (keo theo hang doi da rong),
+    // hoac dau phat AudioTrack dung im >4s du van con goi cho giai ma,
+    // thi tu thoat ve IDLE + ghi log day du — thay vi dung o nut "Dung"
+    // mai khong phat duoc tieng (su co cau "blue" 2026-12-02 21:03).
+    private val watchdogHandler = Handler(Looper.getMainLooper())
+    @Volatile private var speakingSinceMs = 0L
+    @Volatile private var lastHeadPos = -1L
+    @Volatile private var headStuckTicks = 0
+    private val watchdogRunnable = object : Runnable {
+        override fun run() {
+            if (state != State.SPEAKING) return
+            val d = decoder
+            val now = System.currentTimeMillis()
+            if (d != null && speakingSinceMs > 0L) {
+                val noFrameMs = now - maxOf(d.lastPacketRxMs, speakingSinceMs)
+                val head = d.headFrames()
+                if (head >= 0L && head == lastHeadPos &&
+                    d.framesWritten - head > d.outRate && !d.packetQueue.isEmpty()
+                ) {
+                    headStuckTicks++
+                } else {
+                    headStuckTicks = 0
+                    lastHeadPos = head
+                }
+                val stuckNoFrames = noFrameMs > 6000L &&
+                    now - speakingSinceMs > 6000L && d.packetQueue.isEmpty()
+                val stuckHead = headStuckTicks >= 4
+                if (stuckNoFrames || stuckHead) {
+                    val reason = if (stuckNoFrames) {
+                        "no-frames ${noFrameMs}ms"
+                    } else {
+                        "head-stuck head=$head wr=${d.framesWritten}"
+                    }
+                    AppLog.log("WATCHDOG RECOVER stuck SPEAKING: $reason | ${d.diagStats()}")
+                    RemoteDiag.log("WATCHDOG RECOVER: $reason | ${d.diagStats()}")
+                    abortSpeaking()
+                    return
+                }
+            }
+            watchdogHandler.postDelayed(this, 1000)
+        }
+    }
     private val releaseLocksRunnable = Runnable { releasePlaybackLocksNow() }
 
     private lateinit var buffaloView: ImageView
@@ -1524,6 +1598,15 @@ class MainActivity : Activity() {
 
     private fun setState(s: State) {
         state = s
+        if (s == State.SPEAKING) {
+            speakingSinceMs = System.currentTimeMillis()
+            lastHeadPos = -1L
+            headStuckTicks = 0
+            watchdogHandler.removeCallbacks(watchdogRunnable)
+            watchdogHandler.postDelayed(watchdogRunnable, 1000)
+        } else {
+            watchdogHandler.removeCallbacks(watchdogRunnable)
+        }
         runOnUiThread { refreshUi() }
     }
 
@@ -1864,7 +1947,16 @@ class MainActivity : Activity() {
             try {
                 val client = WsClient(
                     onText = { if (gen == connGen) handleText(it) },
-                    onBinary = { data -> if (gen == connGen) decoder?.packetQueue?.offer(data) },
+                    onBinary = { data ->
+                        if (gen == connGen) {
+                            val d = decoder
+                            if (d != null) {
+                                d.packetsReceived++
+                                d.lastPacketRxMs = System.currentTimeMillis()
+                                d.packetQueue.offer(data)
+                            }
+                        }
+                    },
                     onClosed = { reason ->
                         if (gen != connGen) {
                             // Ket noi cu bao dong tre: tuyet doi khong dung
@@ -1966,6 +2058,7 @@ class MainActivity : Activity() {
                     when (o.optString("state")) {
                         "start" -> {
                             AppLog.log("TTS START")
+                            RemoteDiag.log("TTS START | ${decoder?.diagStats() ?: "no-dec"}")
                             requestAudioFocus()
                             acquirePlaybackLocks()
                             if (state == State.IDLE) setState(State.SPEAKING)
@@ -1978,6 +2071,7 @@ class MainActivity : Activity() {
                             musicPlaying = false
                             closeReply()
                             AppLog.log("TTS STOP framesIn=${decoder?.framesIn} decoded=${decoder?.framesDecoded} oversize=${decoder?.oversizeDrops} primes=${decoder?.primeEvents}")
+                            RemoteDiag.log("TTS STOP | ${decoder?.diagStats() ?: "no-dec"}")
                             abandonAudioFocus()
                             scheduleLocksRelease()
                             if (state == State.SPEAKING) setState(State.IDLE)
