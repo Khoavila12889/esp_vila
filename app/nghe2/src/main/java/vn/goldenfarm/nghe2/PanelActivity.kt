@@ -191,11 +191,20 @@ fun parseSaveForm(html: String): FormModel {
         .findAll(region).map { stripTags(it.groupValues[1]) }.toList()
     var presetIdx = 0
 
-    val tagRe = Regex("""<(input|select|textarea)\b[^>]*?(?:/>|>(?:.*?)</(select|textarea)>|>)""",
+    // Moi loai the mot mau rieng: input la the don (chi toi dau '>'),
+    // select/textarea gom ca noi dung toi the dong tuong ung. Mau gop
+    // chung truoc day khien the <input> "nuot" moi thu cho toi </select>
+    // hoac </textarea> ke tiep, lam mat cac field dung sau no trong form
+    // (tts_provider, voice_sel_*, llm_model, prompt_text...).
+    val tagRe = Regex("""<input\b[^>]*>|<select\b[^>]*>.*?</select>|<textarea\b[^>]*>.*?</textarea>""",
         RegexOption.DOT_MATCHES_ALL)
     for (m in tagRe.findAll(region)) {
         val tag = m.value
-        val kind = m.groupValues[1]
+        val kind = when {
+            tag.startsWith("<input") -> "input"
+            tag.startsWith("<select") -> "select"
+            else -> "textarea"
+        }
         when (kind) {
             "input" -> {
                 val name = attr(tag, "name")
@@ -206,8 +215,17 @@ fun parseSaveForm(html: String): FormModel {
                     val f = model.fields.getOrPut(name) { Field(name).apply { this.kind = "radio" } }
                     val v = attr(tag, "value")
                     var label = v
-                    if (presetIdx < presetNames.size) {
-                        label = presetNames[presetIdx]; presetIdx++
+                    val after = region.substring(m.range.last + 1)
+                    if (after.startsWith("<span class='preset-name'>")) {
+                        // Radio trong preset-card: nhan nam o span ngay sau the input
+                        if (presetIdx < presetNames.size) {
+                            label = presetNames[presetIdx]; presetIdx++
+                        }
+                    } else {
+                        // Radio thuong (vd tts_provider): nhan la text ngay sau the input
+                        val txt = Regex("""^\s*([^<]+)""").find(after)
+                            ?.groupValues?.get(1)?.trim().orEmpty()
+                        if (txt.isNotEmpty()) label = txt
                     }
                     f.options.add(v to label)
                     if (tag.contains("checked")) f.selected = v
@@ -854,59 +872,76 @@ class PanelActivity : Activity() {
     private fun buildSettingsForm(holder: LinearLayout, model: FormModel) {
         val getters = mutableMapOf<String, () -> String>()
 
-        fun regText(name: String, title: String, hint: String, password: Boolean = false) {
+        fun regText(parent: LinearLayout, name: String, title: String, hint: String, password: Boolean = false) {
             val f = model.get(name) ?: return
-            holder.addView(fieldLabel(title))
+            parent.addView(fieldLabel(title))
             val e = input(hint, f.value, password)
-            holder.addView(e)
+            parent.addView(e)
             getters[name] = { e.text.toString() }
         }
 
-        fun regSpinner(name: String, title: String) {
+        fun regSpinner(parent: LinearLayout, name: String, title: String) {
             val f = model.get(name) ?: return
-            holder.addView(fieldLabel(title))
+            parent.addView(fieldLabel(title))
             val s = spinner(f.options, f.selected)
-            holder.addView(s)
+            parent.addView(s)
             getters[name] = { spinnerValue(s, f.options) }
         }
 
-        // ASR
+        // Moi module (ASR / LLM / TTS) mot khoi card rieng, tach biet ro rang
+        fun moduleCard(): LinearLayout {
+            val card = LinearLayout(this)
+            card.orientation = LinearLayout.VERTICAL
+            card.background = PanelTh.glass(dp(14).toFloat())
+            card.setPadding(dp(12), dp(4), dp(12), dp(12))
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            lp.setMargins(0, dp(6), 0, dp(10))
+            holder.addView(card, lp)
+            return card
+        }
+
+        // ASR — khoi rieng
+        val asrCard = moduleCard()
         val asrPreset = model.get("asr_preset")
         if (asrPreset != null) {
-            val g = radioGroupOf(holder, asrPreset, "🎙 Nghe (ASR)")
+            val g = radioGroupOf(asrCard, asrPreset, "🎙 Nghe (ASR)")
             getters["asr_preset"] = { radioValue(g) }
         }
-        regSpinner("asr_model", "Model ASR (khi Tùy chỉnh)")
-        regText("asr_model_custom", "hoặc model ASR khác", "")
-        regText("asr_base_url", "base_url ASR", "")
-        regText("asr_apikey", "Thay API key ASR (để trống = giữ nguyên)", "", password = true)
+        regSpinner(asrCard, "asr_model", "Model ASR (khi Tùy chỉnh)")
+        regText(asrCard, "asr_model_custom", "hoặc model ASR khác", "")
+        regText(asrCard, "asr_base_url", "base_url ASR", "")
+        regText(asrCard, "asr_apikey", "Thay API key ASR (để trống = giữ nguyên)", "", password = true)
 
-        // LLM
+        // LLM — khoi rieng
         if (model.get("llm_model") != null) {
-            holder.addView(sectionTitle("🧠 Bộ não (LLM)"))
-            regSpinner("llm_model", "Model LLM")
-            regText("llm_model_custom", "hoặc model LLM khác", "")
-            regSpinner("llm_base_url", "base_url (route)")
-            regText("llm_base_url_custom", "hoặc base_url khác", "")
-            regText("llm_apikey", "Thay API key LLM (để trống = giữ nguyên)", "", password = true)
+            val llmCard = moduleCard()
+            llmCard.addView(sectionTitle("🧠 Bộ não (LLM)"))
+            regSpinner(llmCard, "llm_model", "Model LLM")
+            regText(llmCard, "llm_model_custom", "hoặc model LLM khác", "")
+            regSpinner(llmCard, "llm_base_url", "base_url (route)")
+            regText(llmCard, "llm_base_url_custom", "hoặc base_url khác", "")
+            regText(llmCard, "llm_apikey", "Thay API key LLM (để trống = giữ nguyên)", "", password = true)
         } else {
             holder.addView(label("🧠 LLM không phải loại openai — panel chỉ hiển thị, xem ở tab Trạng thái.", 13f, PanelTh.MUTED))
         }
 
-        // TTS
+        // TTS — khoi rieng (giong doc cua BOT; khac voi giong o tab Tao MP3)
         val ttsProvider = model.get("tts_provider")
         if (ttsProvider != null) {
-            val g = radioGroupOf(holder, ttsProvider, "🔊 Giọng nói (TTS) — chọn provider đang dùng")
+            val ttsCard = moduleCard()
+            val g = radioGroupOf(ttsCard, ttsProvider, "🔊 Giọng nói (TTS) — chọn provider đang dùng")
             getters["tts_provider"] = { radioValue(g) }
             val blockNames = model.fields.keys
                 .filter { it.startsWith("voice_sel_") }
                 .map { it.removePrefix("voice_sel_") }
             for (name in blockNames) {
-                holder.addView(fieldLabel("— Provider: $name"))
-                regSpinner("voice_sel_$name", "Giọng đọc — $name")
-                regText("voice_$name", "hoặc nhập giọng khác — $name", "")
-                regText("language_$name", "language (BẮT BUỘC) — $name", "")
-                regText("apikey_$name", "Thay API key — $name (để trống = giữ nguyên)", "", password = true)
+                ttsCard.addView(fieldLabel("— Provider: $name"))
+                regSpinner(ttsCard, "voice_sel_$name", "Giọng đọc — $name")
+                regText(ttsCard, "voice_$name", "hoặc nhập giọng khác — $name", "")
+                regText(ttsCard, "language_$name", "language (BẮT BUỘC) — $name", "")
+                regText(ttsCard, "apikey_$name", "Thay API key — $name (để trống = giữ nguyên)", "", password = true)
             }
         }
 
@@ -918,7 +953,7 @@ class PanelActivity : Activity() {
         }
 
         // VAD
-        regText("vad_min_silence", "VAD — im lặng tối thiểu (ms, 300–1000)", "")
+        regText(holder, "vad_min_silence", "VAD — im lặng tối thiểu (ms, 300–1000)", "")
 
         // Persona
         val prompt = model.get("prompt_text")
