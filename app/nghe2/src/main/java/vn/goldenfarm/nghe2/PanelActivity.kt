@@ -248,9 +248,11 @@ fun parseSaveForm(html: String): FormModel {
                     f.options.add(v to lab)
                     if (om.groupValues[2].isNotEmpty()) f.selected = v
                 }
-                if (f.selected.isEmpty() && f.options.isNotEmpty()) {
-                    f.selected = f.options[0].first
-                }
+                // KHONG tu mac dinh selected = option dau tien khi HTML
+                // khong danh dau option nao: lam vay se khien mot lan Luu
+                // khong cham vao field nay cung ghi de gia tri dau danh
+                // sach len cau hinh (thay the im lang). regSpinner se chen
+                // gia tri da parse len dau danh sach de round-trip nguyen ven.
             }
             "textarea" -> {
                 val name = attr(tag, "name")
@@ -269,7 +271,14 @@ fun parseSaveForm(html: String): FormModel {
 data class LibItem(val id: String, val title: String, val meta: String)
 data class Mp3Provider(val name: String, val cur: String, val voices: List<String>)
 
-fun parseLibrary(html: String): Triple<List<LibItem>, List<Mp3Provider>, List<Pair<String, String>>> {
+data class LibData(
+    val items: List<LibItem>,
+    val provs: List<Mp3Provider>,
+    val types: List<Pair<String, String>>,
+    val mp3Selected: String
+)
+
+fun parseLibrary(html: String): LibData {
     val items = mutableListOf<LibItem>()
     val cardRe = Regex(
         """<div class='libcard'><b>(.*?)</b> <span class='meta'>\[(.*?)\]</span>(.*?)</div>""",
@@ -280,6 +289,11 @@ fun parseLibrary(html: String): Triple<List<LibItem>, List<Mp3Provider>, List<Pa
         val id = idm?.groupValues?.get(1) ?: continue
         items.add(LibItem(id, stripTags(m.groupValues[1]), stripTags(m.groupValues[2])))
     }
+    // Provider TTS dang duoc bot dung (server cong bo MP3_SELECTED) — form
+    // Tao MP3 phai chon san dung provider nay nhu panel web, khong mac
+    // dinh ve provider dau tien trong danh sach.
+    val mp3Selected = Regex("""var MP3_SELECTED="([^"]*)"""").find(html)
+        ?.groupValues?.get(1) ?: ""
     var provs: List<Mp3Provider> = emptyList()
     val pm = Regex("""var MP3_PROVIDERS=(\[.*?\]);""", RegexOption.DOT_MATCHES_ALL).find(html)
     if (pm != null) {
@@ -304,7 +318,7 @@ fun parseLibrary(html: String): Triple<List<LibItem>, List<Mp3Provider>, List<Pa
             types.add(unesc(om.groupValues[1]) to stripTags(om.groupValues[2]))
         }
     }
-    return Triple(items, provs, types)
+    return LibData(items, provs, types, mp3Selected)
 }
 
 // ---------------------------------------------------------------- activity
@@ -883,9 +897,16 @@ class PanelActivity : Activity() {
         fun regSpinner(parent: LinearLayout, name: String, title: String) {
             val f = model.get(name) ?: return
             parent.addView(fieldLabel(title))
-            val s = spinner(f.options, f.selected)
+            // Logic chon lanh manh (v2.0.2): gia tri da parse ma khong nam
+            // trong danh sach option thi chen len dau lam option rieng —
+            // widget hien dung gia tri goc va gui lai dung gia tri do khi
+            // nguoi dung khong cham vao. Khong bao gio tu thay bang option
+            // dau tien cua danh sach.
+            val eff = if (f.options.any { it.first == f.selected }) f.options
+                else listOf(f.selected to f.selected.ifEmpty { "— chưa đặt —" }) + f.options
+            val s = spinner(eff, f.selected)
             parent.addView(s)
-            getters[name] = { spinnerValue(s, f.options) }
+            getters[name] = { spinnerValue(s, eff) }
         }
 
         // Moi module (ASR / LLM / TTS) mot khoi card rieng, tach biet ro rang
@@ -1037,6 +1058,7 @@ class PanelActivity : Activity() {
     // ------------------------------------------------------------ library tab
     private var libProviders: List<Mp3Provider> = emptyList()
     private var libTypes: List<Pair<String, String>> = emptyList()
+    private var libSelectedProvider: String = ""
 
     private fun showLibrary() {
         val col = LinearLayout(this)
@@ -1298,11 +1320,35 @@ class PanelActivity : Activity() {
             toast("Chưa tải được danh sách giọng")
             return
         }
+        // Lay giong rieng DA LUU cua mau nay truoc (endpoint /library/audio
+        // tra tts_provider + tts_voice cua item va giong hieu luc). Ban cu
+        // mo dialog o trang thai "Mac dinh" bat ke item dang dat giong gi —
+        // mo ra xem roi bam Luu la xoa mat giong rieng ma khong hay biet.
+        bg {
+            val info = try {
+                val r = api.get("/library/audio?item=${it.id}")
+                if (r.code == 200) JSONObject(r.body) else null
+            } catch (e: Exception) { null }
+            runUi { showVoiceDialogLoaded(it, info) }
+        }
+    }
+
+    private fun showVoiceDialogLoaded(it: LibItem, info: JSONObject?) {
+        val curProv = info?.optString("tts_provider") ?: ""
+        val curVoice = info?.optString("tts_voice") ?: ""
+        val effVoice = info?.optString("voice") ?: ""
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(dp(16), dp(8), dp(16), dp(8))
-        val provOptions = listOf("" to "Mặc định của bot") + libProviders.map { p -> p.name to p.name }
-        val provSp = spinner(provOptions, "")
+        col.addView(label(
+            "Hiện tại: " + (if (curProv.isEmpty()) "mặc định của bot" else "$curProv / $curVoice") +
+                (if (curProv.isEmpty() && effVoice.isNotEmpty()) " (giọng: $effVoice)" else ""),
+            12.5f, PanelTh.MUTED))
+        var provOptions = listOf("" to "Mặc định của bot") + libProviders.map { p -> p.name to p.name }
+        if (curProv.isNotEmpty() && provOptions.none { o -> o.first == curProv }) {
+            provOptions = provOptions + (curProv to curProv)
+        }
+        val provSp = spinner(provOptions, curProv)
         col.addView(fieldLabel("Nhà cung cấp"))
         col.addView(provSp)
         val voiceHolder = LinearLayout(this)
@@ -1313,16 +1359,19 @@ class PanelActivity : Activity() {
         fun fillVoices() {
             voiceHolder.removeAllViews()
             val pName = spinnerValue(provSp, provOptions)
-            val p = libProviders.firstOrNull { it.name == pName }
+            val p = libProviders.firstOrNull { x -> x.name == pName }
+            // Dang o dung provider da luu cua item -> chon san giong rieng
+            // da luu; provider khac -> giong hien tai cua provider do.
+            val want = if (pName == curProv && curVoice.isNotEmpty()) curVoice else (p?.cur ?: "")
             voiceOptions = if (p == null) {
                 emptyList()
             } else {
-                (listOf(p.cur) + p.voices).distinct().filter { it.isNotEmpty() }
+                (listOf(want, p.cur) + p.voices).distinct().filter { v -> v.isNotEmpty() }
                     .map { v -> v to v }
             }
             if (voiceOptions.isNotEmpty()) {
                 voiceHolder.addView(fieldLabel("Giọng đọc"))
-                val vs = spinner(voiceOptions, p?.cur ?: "")
+                val vs = spinner(voiceOptions, want)
                 voiceSp = vs
                 voiceHolder.addView(vs)
             } else {
@@ -1380,9 +1429,10 @@ class PanelActivity : Activity() {
                     holder.addView(label("Không tải được dữ liệu giọng.", 13.5f, PanelTh.RED))
                     return@runUi
                 }
-                val (_, provs, _) = parseLibrary(r.body)
-                libProviders = provs
-                buildMp3Form(holder, provs)
+                val libData = parseLibrary(r.body)
+                libProviders = libData.provs
+                libSelectedProvider = libData.mp3Selected
+                buildMp3Form(holder, libData.provs)
             }
         }
     }
@@ -1406,7 +1456,12 @@ class PanelActivity : Activity() {
             toast("Đã nhận ${imp.length} ký tự được chia sẻ — kiểm tra rồi bấm Chuyển thành MP3")
         }
         val provOptions = provs.map { it.name to it.name }
-        val provSp = spinner(provOptions, provOptions.firstOrNull()?.first ?: "")
+        // Chon san provider bot dang dung (MP3_SELECTED) nhu panel web;
+        // truoc day mac dinh ve provider dau tien trong danh sach -> tao
+        // MP3 sai nguoi doc khi nguoi dung khong cham vao o nay.
+        val provSp = spinner(provOptions,
+            if (provOptions.any { it.first == libSelectedProvider }) libSelectedProvider
+            else provOptions.firstOrNull()?.first ?: "")
         holder.addView(fieldLabel("Nhà cung cấp giọng"))
         holder.addView(provSp)
         val voiceHolder = LinearLayout(this)

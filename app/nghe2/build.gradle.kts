@@ -12,8 +12,8 @@ android {
         applicationId = "vn.goldenfarm.nghe2"
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
-        versionName = "2.0.0"
+        versionCode = 26
+        versionName = "2.0.2"
     }
 
     signingConfigs {
