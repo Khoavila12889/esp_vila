@@ -106,6 +106,14 @@ class WsClient(
     private val rnd = SecureRandom()
     @Volatile private var lastRxMs = 0L
     @Volatile private var lastPingMs = 0L
+    // v2.0.0 (gom tu fix 1.9.6): MainActivity dat true sau khi server tra
+    // hello — phien da song (IDLE/LISTENING/SPEAKING). Khi sessionLive,
+    // heartbeat KHONG tu ngat chi vi im lang: o che do nghe "auto" server
+    // im lang la binh thuong (chi noi sau VAD/ASR), ban 1.9.5 cu 50s
+    // khong frame la forceDead -> noi lai moi 1-3 phut, den nhap nhay,
+    // hands-free bi reset. Loi socket that (server dong, loi doc/ghi)
+    // van di duong onClosed nhu cu.
+    @Volatile var sessionLive: Boolean = false
     @Volatile private var sendFailStreak = 0
     private val writeQueue = LinkedBlockingQueue<Pair<Int, ByteArray>>()
     private var writerThread: Thread? = null
@@ -146,6 +154,7 @@ class WsClient(
         val statusLine = head.toString().lineSequence().firstOrNull() ?: ""
         if (!statusLine.contains("101")) throw IOException("Bắt tay WebSocket thất bại: $statusLine")
         running = true
+        sessionLive = false
         lastRxMs = System.currentTimeMillis()
         lastPingMs = 0L
         startHeartbeat()
@@ -288,8 +297,8 @@ class WsClient(
             // 1.8.7 giet ket noi ngay o loi gui dau tien -> mot loi gui
             // thoang qua (vd viet vao socket vua bi server dong) lam chet
             // ca phien khoe. 1.8.8: chi ghi log + dem; 5 loi lien tiep
-            // moi coi la chet, con lai de heartbeat (50s khong nhan)
-            // quyet dinh.
+            // moi coi la chet, con lai de heartbeat (50s khong nhan,
+            // chi ap dung khi chua co phien song) quyet dinh.
             sendFailStreak++
             AppLog.log("WS SEND FAIL op=$opcode ${e::class.simpleName}: ${e.message} streak=$sendFailStreak")
             RemoteDiag.log("WS SEND FAIL op=$opcode ${e::class.simpleName}: ${e.message} streak=$sendFailStreak")
@@ -310,6 +319,10 @@ class WsClient(
     // (ke ca pong) thi coi nhu ket noi da chet — dong han va bao onClosed
     // de lop tren noi lai tu dau, tranh trang thai "xanh gia" khi duong
     // mang chet im lang (socket cu van mo cuc bo nhung goi khong di duoc).
+    // NGOAI LE v2.0.0: khi phien da song (sessionLive — da qua hello,
+    // dang nghe/tro chuyen) thi bo qua muc 50s nay: im lang luc nghe la
+    // binh thuong, cu ngat la vo phien. Ket noi chet that van lo qua
+    // loi doc socket/server dong (onClosed) hoac 5 loi gui lien tiep.
     private fun startHeartbeat() {
         val t = Thread {
             while (running) {
@@ -323,7 +336,7 @@ class WsClient(
                     lastPingMs = now
                     sendFrame(9, ByteArray(0))
                 }
-                if (now - lastRxMs > 50000) {
+                if (!sessionLive && now - lastRxMs > 50000) {
                     forceDead("Mất phản hồi server quá 50s — nối lại")
                     break
                 }
@@ -1341,7 +1354,7 @@ class MainActivity : Activity() {
         gearBtn.isAllCaps = false
         gearBtn.background = NgTheme.glass(dp(10).toFloat(), 1)
         gearBtn.pressable()
-        gearBtn.setOnClickListener { showMicSettings() }
+        gearBtn.setOnClickListener { showSettingsMenu() }
         header.addView(gearBtn, LinearLayout.LayoutParams(dp(52), dp(44)))
         root.addView(
             header,
@@ -1682,6 +1695,46 @@ class MainActivity : Activity() {
     // Cai dat Mic: chon AudioSource + Mic Gain (luu SharedPreferences),
     // Test Mic xem muc am truc tiep + Nghe lai 3 giay kiem tra tieng tho.
     // ------------------------------------------------------------------
+    // Menu Cai dat (banh rang) v2.0.0: hai muc — Cai dat Mic (dialog cu,
+    // giu nguyen) va Panel Nghe (PanelActivity gop tu NghePanel).
+    // Man hinh chinh khong doi: banh rang van o cho cu, chi mo menu nay.
+    private fun showSettingsMenu() {
+        val ctx = this
+        val layout = LinearLayout(ctx)
+        layout.orientation = LinearLayout.VERTICAL
+        layout.setPadding(dp(20), dp(16), dp(20), dp(8))
+
+        val micBtn = Button(ctx)
+        micBtn.text = "🎙 Cài đặt Mic"
+        micBtn.isAllCaps = false
+        layout.addView(micBtn)
+
+        val panelBtn = Button(ctx)
+        panelBtn.text = "🐮 Panel Nghé — cấu hình bot & MP3"
+        panelBtn.isAllCaps = false
+        val pLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        pLp.topMargin = dp(10)
+        panelBtn.layoutParams = pLp
+        layout.addView(panelBtn)
+
+        val dialog = AlertDialog.Builder(ctx)
+            .setTitle("Cài đặt")
+            .setView(layout)
+            .setNegativeButton("Đóng", null)
+            .create()
+        micBtn.setOnClickListener {
+            dialog.dismiss()
+            showMicSettings()
+        }
+        panelBtn.setOnClickListener {
+            dialog.dismiss()
+            startActivity(Intent(ctx, PanelActivity::class.java))
+        }
+        dialog.show()
+    }
+
     private fun showMicSettings() {
         if (state == State.LISTENING) {
             Toast.makeText(this, "Đang nghe lệnh — bấm Gửi câu lệnh trước khi test mic", Toast.LENGTH_SHORT).show()
@@ -2062,6 +2115,9 @@ class MainActivity : Activity() {
             when (o.optString("type")) {
                 "hello" -> {
                     sessionId = o.optString("session_id")
+                    // Phien da song: tu day heartbeat khong tu ngat vi
+                    // im lang nua (xem WsClient.sessionLive).
+                    ws?.sessionLive = true
                     AppLog.log("HELLO session=$sessionId")
                     RemoteDiag.log("HELLO session=$sessionId")
                     val ap = o.optJSONObject("audio_params")

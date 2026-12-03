@@ -25,6 +25,7 @@ $BT/aapt2 link -o "$OUT/app-unsigned.apk" -I "$ANDROID_JAR" \
 echo "[2/5] kotlinc"
 $KOTLINC -classpath "$ANDROID_JAR" -d "$OUT/classes.jar" \
   "$SRC/java/vn/goldenfarm/nghe2/MainActivity.kt" \
+  "$SRC/java/vn/goldenfarm/nghe2/PanelActivity.kt" \
   $(find "$OUT/gen" -name "*.java")
 
 echo "[3/5] d8 dex"

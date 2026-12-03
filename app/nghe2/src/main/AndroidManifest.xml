@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="vn.goldenfarm.nghe2"
-    android:versionCode="23"
-    android:versionName="1.9.5">
+    android:versionCode="24"
+    android:versionName="2.0.0">
 
     <!-- BAT BUOC: thieu uses-sdk thi Android chay app o che do tuong
          thich man hinh co (be mat 320px, density 1.0, phong to len) —
@@ -35,6 +35,29 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Panel Nghé (gop tu NghePanel v2.0.5): quan tri bot + thu
+             vien MP3, mo tu menu Cai dat cua MainActivity. exported=true
+             de nhan van ban chia se (SEND / PROCESS_TEXT) tu app khac
+             dua thang vao o Tao MP3 — thay duong clipboard bi HyperOS
+             chan voi app cai ngoai. -->
+        <activity
+            android:name=".PanelActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter android:label="Gửi vào Panel Nghé">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter android:label="Gửi vào Panel Nghé">
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
 
