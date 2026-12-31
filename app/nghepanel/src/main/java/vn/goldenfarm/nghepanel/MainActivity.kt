@@ -154,9 +154,36 @@ fun unesc(s: String): String {
     return out.replace("&amp;", "&")
 }
 
-fun stripTags(s: String): String = unesc(
-    s.replace(Regex("<[^>]+>"), " ")
-).replace(Regex("\\s+"), " ").trim()
+fun stripTags(s: String): String {
+    var out = s
+    // Never surface CSS/JS/head content as an error message.
+    for (tag in listOf("style", "script", "head", "title")) {
+        out = out.replace(Regex("(?is)<$tag\\b[^>]*>.*?</$tag>"), " ")
+    }
+    return unesc(out.replace(Regex("<[^>]+>"), " "))
+        .replace(Regex("\\s+"), " ").trim()
+}
+
+fun panelResultText(body: String): String {
+    val trimmed = body.trim()
+    if (trimmed.startsWith("{")) {
+        try {
+            val j = org.json.JSONObject(trimmed)
+            j.optString("error").takeIf { it.isNotBlank() }?.let { return it }
+            val lines = j.optJSONArray("lines")
+            if (lines != null && lines.length() > 0) {
+                return (0 until lines.length()).joinToString("\n") { lines.optString(it) }
+            }
+        } catch (_: Exception) { }
+    }
+    val marked = Regex("(?is)data-panel-result=['\"][^'\"]+['\"][^>]*>(.*?)</div>").find(body)?.groupValues?.get(1)
+    if (marked != null) {
+        val items = Regex("(?is)<li>(.*?)</li>").findAll(marked).map { stripTags(it.groupValues[1]) }.filter { it.isNotBlank() }.toList()
+        if (items.isNotEmpty()) return items.joinToString("\n")
+        stripTags(marked).takeIf { it.isNotBlank() }?.let { return it }
+    }
+    return stripTags(body).take(600)
+}
 
 class Field(val name: String) {
     var value: String = ""                 // text/hidden/textarea/password
@@ -871,11 +898,16 @@ class MainActivity : Activity() {
         // LLM
         if (model.get("llm_model") != null) {
             holder.addView(sectionTitle("🧠 Bộ não (LLM)"))
+            // Preset la nguon su that: chon OpenAI GPT-6 Luna thi panel tu doi
+            // du model+base+key rieng. Thieu truong nay app gui ngam preset cu
+            // va key OpenAI bi ghi de vao cau hinh Gemini (31/12/2026).
+            regSpinner("llm_preset", "Preset LLM")
+            regText("llm_openai_apikey", "OpenAI API key riêng (chỉ khi chọn Luna; để trống = dùng key đã lưu)", "", password = true)
             regSpinner("llm_model", "Model LLM")
             regText("llm_model_custom", "hoặc model LLM khác", "")
             regSpinner("llm_base_url", "base_url (route)")
             regText("llm_base_url_custom", "hoặc base_url khác", "")
-            regText("llm_apikey", "Thay API key LLM (để trống = giữ nguyên)", "", password = true)
+            regText("llm_apikey", "Thay API key Gemini/9Router (để trống = giữ nguyên)", "", password = true)
         } else {
             holder.addView(label("🧠 LLM không phải loại openai — panel chỉ hiển thị, xem ở tab Trạng thái.", 13f, Th.MUTED))
         }
@@ -955,7 +987,7 @@ class MainActivity : Activity() {
         showLoading("Đang lưu & khởi động lại server…")
         bg {
             val r = try {
-                api.post("/save", payload, readMs = 150000)
+                api.post("/save", payload + ("api" to "1"), readMs = 150000)
             } catch (e: Exception) {
                 null
             }
@@ -965,8 +997,7 @@ class MainActivity : Activity() {
                 when {
                     r == null -> toast("Không nối được panel khi lưu.")
                     r.body.contains("Đã lưu và áp dụng xong") -> {
-                        val lines = Regex("""<li>(.*?)</li>""", RegexOption.DOT_MATCHES_ALL)
-                            .findAll(r.body).map { stripTags(it.groupValues[1]) }.toList()
+                        val lines = listOf(panelResultText(r.body))
                         AlertDialog.Builder(this@MainActivity)
                             .setTitle("✅ Đã lưu & áp dụng")
                             .setMessage(lines.joinToString("\n").ifEmpty { "Đã lưu xong." })
@@ -974,7 +1005,7 @@ class MainActivity : Activity() {
                             .show()
                     }
                     else -> {
-                        val text = stripTags(r.body).take(600)
+                        val text = panelResultText(r.body)
                         AlertDialog.Builder(this@MainActivity)
                             .setTitle("Lưu thất bại")
                             .setMessage(text)

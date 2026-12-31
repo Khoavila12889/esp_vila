@@ -32,6 +32,8 @@ services:
       - ./patches/get_news_from_newsnow.py:/opt/xiaozhi-esp32-server/plugins_func/functions/get_news_from_newsnow.py
       - ./patches/play_radio.py:/opt/xiaozhi-esp32-server/plugins_func/functions/play_radio.py
       - ./patches/library.py:/opt/xiaozhi-esp32-server/plugins_func/functions/library.py
+      - ./patches/library_fetch.py:/opt/xiaozhi-esp32-server/plugins_func/functions/library_fetch.py
+      - ./patches/asr_base.py:/opt/xiaozhi-esp32-server/core/providers/asr/base.py
       - ./patches/speed_control.py:/opt/xiaozhi-esp32-server/plugins_func/functions/speed_control.py
       - ./patches/tts_base.py:/opt/xiaozhi-esp32-server/core/providers/tts/base.py
       # 模型文件挂接，很重要

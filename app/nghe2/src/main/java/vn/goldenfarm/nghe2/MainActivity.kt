@@ -45,6 +45,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.media.AudioRecord
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
+import android.media.audiofx.NoiseSuppressor
 import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
@@ -63,6 +66,7 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -1053,10 +1057,16 @@ class MainActivity : Activity() {
     private var micPcmBytes = 0L
     private var encPackets = 0
     private var encBytes = 0L
-    // Cai dat Mic (SharedPreferences): nguon thu + gain co dinh do nguoi dung chon
-    private var prefSource = MediaRecorder.AudioSource.VOICE_RECOGNITION
+    // Cai dat Mic (SharedPreferences): nguon thu + gain co dinh do nguoi dung chon.
+    // [2.1.2] Mac dinh VOICE_COMMUNICATION (duong cuoc goi: may tu xu ly
+    // chong on/AEC) + loc on NoiseSuppressor/AEC bat san — moi truong xe on.
+    private var prefSource = MediaRecorder.AudioSource.VOICE_COMMUNICATION
     private var prefGain = 1.0f
+    private var prefNoiseFilter = true
+    private var micEffects: List<AudioEffect> = emptyList()
+    @Volatile private var noiseFloorDb = -55.0
     @Volatile private var testRunning = false
+    private var testFx: List<AudioEffect> = emptyList()
     private var audioManager: AudioManager? = null
     private var focusRequest: AudioFocusRequest? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -1162,9 +1172,23 @@ class MainActivity : Activity() {
         buildUi()
         AppLog.init(filesDir)
         val sp = getSharedPreferences("nghe2_settings", Context.MODE_PRIVATE)
-        prefSource = sp.getInt("audio_source", MediaRecorder.AudioSource.VOICE_RECOGNITION)
+        // [2.1.2] Migration mot lan: ban cu mac dinh VOICE_RECOGNITION +
+        // gain tay cao (2.5x) khuech dai on xe. Chuyen sang
+        // VOICE_COMMUNICATION + gain 1.0 + loc on bat; anh doi lai duoc
+        // trong Cai dat Mic, lua chon sau do duoc giu nguyen.
+        if (!sp.getBoolean("noise_fix_v212", false)) {
+            sp.edit()
+                .putInt("audio_source", MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                .putFloat("mic_gain", 1.0f)
+                .putBoolean("noise_filter", true)
+                .putBoolean("noise_fix_v212", true)
+                .apply()
+            AppLog.log("SETTINGS migrated noise_fix_v212: VOICE_COMMUNICATION gain=1.0 noiseFilter=true")
+        }
+        prefSource = sp.getInt("audio_source", MediaRecorder.AudioSource.VOICE_COMMUNICATION)
         prefGain = sp.getFloat("mic_gain", 1.0f)
-        AppLog.log("SETTINGS source=$prefSource (${sourceName(prefSource)}) gain=$prefGain")
+        prefNoiseFilter = sp.getBoolean("noise_filter", true)
+        AppLog.log("SETTINGS source=$prefSource (${sourceName(prefSource)}) gain=$prefGain noiseFilter=$prefNoiseFilter")
         val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         AppLog.log("PERM mic=" + if (micGranted) "GRANTED" else "DENIED")
         if (!micGranted) {
@@ -1749,12 +1773,17 @@ class MainActivity : Activity() {
         srcLabel.text = "Nguồn thu âm (AudioSource):"
         layout.addView(srcLabel)
         val srcValues = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.UNPROCESSED
         )
-        val srcNames = arrayOf("VOICE_RECOGNITION", "MIC", "VOICE_COMMUNICATION", "UNPROCESSED")
+        val srcNames = arrayOf(
+            "VOICE_COMMUNICATION (chống ồn xe)",
+            "VOICE_RECOGNITION",
+            "MIC",
+            "UNPROCESSED (không lọc)"
+        )
         val spinner = Spinner(ctx)
         spinner.adapter = ArrayAdapter(ctx, android.R.layout.simple_spinner_dropdown_item, srcNames)
         val curIdx = srcValues.indexOf(prefSource)
@@ -1777,6 +1806,16 @@ class MainActivity : Activity() {
             override fun onStopTrackingTouch(sb: SeekBar?) { }
         })
         layout.addView(seek)
+
+        val noiseCheck = CheckBox(ctx)
+        noiseCheck.text = "Lọc ồn + khử vọng loa (NoiseSuppressor/AEC)"
+        noiseCheck.isChecked = prefNoiseFilter
+        noiseCheck.setPadding(0, dp(10), 0, 0)
+        layout.addView(noiseCheck)
+        val noiseNote = TextView(ctx)
+        noiseNote.text = "Bật khi ở xe/nơi ồn. Mức test khi nói nên quanh -24 đến -18 dB; im lặng càng thấp càng tốt."
+        noiseNote.textSize = 12f
+        layout.addView(noiseNote)
 
         val levelLabel = TextView(ctx)
         levelLabel.text = "Mức âm test: -- dB"
@@ -1808,9 +1847,11 @@ class MainActivity : Activity() {
                 val newGain = gainOf(seek.progress)
                 prefSource = newSrc
                 prefGain = newGain
+                prefNoiseFilter = noiseCheck.isChecked
                 getSharedPreferences("nghe2_settings", Context.MODE_PRIVATE)
-                    .edit().putInt("audio_source", newSrc).putFloat("mic_gain", newGain).apply()
-                AppLog.log("SETTINGS saved source=$newSrc (${sourceName(newSrc)}) gain=$newGain")
+                    .edit().putInt("audio_source", newSrc).putFloat("mic_gain", newGain)
+                    .putBoolean("noise_filter", prefNoiseFilter).apply()
+                AppLog.log("SETTINGS saved source=$newSrc (${sourceName(newSrc)}) gain=$newGain noiseFilter=$prefNoiseFilter")
                 Toast.makeText(ctx, "Đã lưu cài đặt mic", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Đóng", null)
@@ -1848,6 +1889,7 @@ class MainActivity : Activity() {
     private fun runMicMeter(src: Int, gain: Float, bar: ProgressBar, label: TextView, btn: Button) {
         val t = Thread {
             var rec: AudioRecord? = null
+            var fx: List<AudioEffect> = emptyList()
             try {
                 val minBuf = AudioRecord.getMinBufferSize(
                     16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
@@ -1859,8 +1901,9 @@ class MainActivity : Activity() {
                 if (rec.state != AudioRecord.STATE_INITIALIZED) {
                     throw IllegalStateException("AudioRecord init fail src=${sourceName(src)}")
                 }
+                fx = attachNoiseEffects(rec, prefNoiseFilter)
                 rec.startRecording()
-                AppLog.log("TEST MIC start src=$src (${sourceName(src)}) gain=$gain")
+                AppLog.log("TEST MIC start src=$src (${sourceName(src)}) gain=$gain fx=${fx.size}")
                 val buf = ByteArray(960)
                 while (testRunning) {
                     val n = rec.read(buf, 0, buf.size)
@@ -1893,6 +1936,7 @@ class MainActivity : Activity() {
                     rec?.release()
                 } catch (e: Exception) {
                 }
+                for (e in fx) { try { e.release() } catch (ex: Exception) { } }
                 testRunning = false
                 runOnUiThread { btn.text = "▶ Test Mic" }
             }
@@ -1916,7 +1960,11 @@ class MainActivity : Activity() {
                 if (rec.state != AudioRecord.STATE_INITIALIZED) {
                     throw IllegalStateException("AudioRecord init fail src=${sourceName(src)}")
                 }
+                val fx = attachNoiseEffects(rec, prefNoiseFilter)
                 rec.startRecording()
+                AppLog.log("TEST REC fx=${fx.size}")
+                // fx giai phong cung luc voi rec o duoi qua bien cuc bo nay
+                testFx = fx
                 runOnUiThread { label.text = "Đang ghi thử 3 giây — nói gì đó đi…" }
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(960)
@@ -1946,6 +1994,8 @@ class MainActivity : Activity() {
                 } catch (e: Exception) {
                 }
                 rec = null
+                for (e in testFx) { try { e.release() } catch (ex: Exception) { } }
+                testFx = emptyList()
                 val pcm = out.toByteArray()
                 AppLog.log("TEST REC src=$src (${sourceName(src)}) gain=$gain pcmBytes=${pcm.size}")
                 runOnUiThread { label.text = "Đang phát lại đoạn vừa ghi…" }
@@ -2211,8 +2261,68 @@ class MainActivity : Activity() {
         }
     }
 
-    // AGC mem cho micro: do muc am tung khung 60ms, nang gain tu tu ve
-    // muc dich (RMS ~ -18 dBFS), tran gain 10x, cham tran cung o bien mau.
+    // [2.1.2] Loc on co san cua Android (khong them thu vien):
+    // NoiseSuppressor (loc on nen xe) + AcousticEchoCanceler (khu vong
+    // loa vao mic), gan dung audioSessionId cua AudioRecord dang thu.
+    // May khong ho tro (isAvailable=false) thi bo qua, ghi log ro.
+    private fun attachNoiseEffects(rec: AudioRecord, enabled: Boolean): List<AudioEffect> {
+        if (!enabled) {
+            AppLog.log("FX noise filter OFF (user setting)")
+            return emptyList()
+        }
+        val out = mutableListOf<AudioEffect>()
+        val sid = rec.audioSessionId
+        try {
+            if (NoiseSuppressor.isAvailable()) {
+                val ns = NoiseSuppressor.create(sid)
+                if (ns != null) {
+                    ns.enabled = true
+                    out.add(ns)
+                    AppLog.log("FX NoiseSuppressor ON session=$sid")
+                }
+            } else {
+                AppLog.log("FX NoiseSuppressor NOT available on this device")
+            }
+        } catch (e: Exception) {
+            AppLog.log("FX NoiseSuppressor ERR: ${e.message}")
+        }
+        try {
+            if (AcousticEchoCanceler.isAvailable()) {
+                val aec = AcousticEchoCanceler.create(sid)
+                if (aec != null) {
+                    aec.enabled = true
+                    out.add(aec)
+                    AppLog.log("FX AcousticEchoCanceler ON session=$sid")
+                }
+            } else {
+                AppLog.log("FX AcousticEchoCanceler NOT available on this device")
+            }
+        } catch (e: Exception) {
+            AppLog.log("FX AcousticEchoCanceler ERR: ${e.message}")
+        }
+        return out
+    }
+
+    private fun releaseNoiseEffects() {
+        for (fx in micEffects) {
+            try {
+                fx.enabled = false
+            } catch (e: Exception) {
+            }
+            try {
+                fx.release()
+            } catch (e: Exception) {
+            }
+        }
+        micEffects = emptyList()
+    }
+
+    // AGC mem + noise gate [2.1.2]: ban cu nang gain toi 10x nhan gain
+    // tay 2.5x = 25x, keo ca on nen xe len -14 dB va vo tran. Ban moi:
+    // - chi nang gain khi khung co tieng noi (RMS > -38 dBFS);
+    // - khung im/on nen (RMS < -48 dBFS hoac duoi san on +6 dB) bi gate
+    //   giam 0.15x va gain tu ha ve 1, khong keo on len khi im lang;
+    // - tran tong gain 3.5x, dich RMS -20 dBFS, soft-clip chong vo.
     private fun processFrame(frame: ByteArray): ByteArray {
         val n = frame.size / 2
         var sumSq = 0.0
@@ -2228,15 +2338,33 @@ class MainActivity : Activity() {
         micSamples += n
         if (peak > micPeak) micPeak = peak
         micFrames++
-        val target = (0.12 * 32768) / Math.max(rms, 1.0)
-        val clamped = target.coerceIn(1.0, 10.0)
-        micGain += (clamped.toFloat() - micGain) * 0.15f
-        val effGain = micGain * prefGain
+        val rmsDb = if (rms > 0) 20 * Math.log10(rms / 32768.0) else -99.0
+        // San on nen: hoc cham tu khung yeu, khong hoc tu tieng noi.
+        if (rmsDb < noiseFloorDb + 3.0) {
+            noiseFloorDb += (rmsDb - noiseFloorDb) * 0.05
+            noiseFloorDb = noiseFloorDb.coerceIn(-70.0, -35.0)
+        }
+        val isNoiseOnly = rmsDb < -48.0 || rmsDb < noiseFloorDb + 6.0
+        val hasSpeech = rmsDb > -38.0 && rmsDb > noiseFloorDb + 10.0
+        if (hasSpeech) {
+            val target = (0.10 * 32768) / Math.max(rms, 1.0)
+            val clamped = target.coerceIn(0.5, 3.0)
+            micGain += (clamped.toFloat() - micGain) * 0.08f
+        } else if (isNoiseOnly) {
+            // Im lang/on nen: ha gain ve 1, khong bom on len.
+            micGain += (1.0f - micGain) * 0.10f
+        }
+        var effGain = (micGain * prefGain).coerceIn(0.3f, 3.5f)
+        if (isNoiseOnly) effGain *= 0.15f
         if (Math.abs(effGain - 1.0f) < 0.01f) return frame
         val out = ByteArray(frame.size)
         for (i in 0 until n) {
             val v = (frame[2 * i].toInt() and 0xFF) or (frame[2 * i + 1].toInt() shl 8)
-            var s = (v.toShort().toInt() * effGain).toInt()
+            var x = v.toShort().toInt() * effGain / 32768.0f
+            // Soft-clip: nen mem tren 0.85 thay vi vo tran cung.
+            if (x > 0.85f) x = 0.85f + (x - 0.85f) * 0.3f
+            if (x < -0.85f) x = -0.85f + (x + 0.85f) * 0.3f
+            var s = (x * 32768.0f).toInt()
             if (s > 32767) s = 32767
             if (s < -32768) s = -32768
             out[2 * i] = (s and 0xFF).toByte()
@@ -2325,13 +2453,14 @@ class MainActivity : Activity() {
         val minBuf = AudioRecord.getMinBufferSize(
             24000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
         )
-        // Nguon uu tien lay tu Cai dat Mic (mac dinh VOICE_RECOGNITION —
-        // nguon toi uu cho nhan dang, it bi xu ly chong on cua cuoc goi).
+        // Nguon uu tien lay tu Cai dat Mic (mac dinh [2.1.2]
+        // VOICE_COMMUNICATION — duong cuoc goi co chong on/AEC cua may,
+        // hop moi truong xe; VOICE_RECOGNITION bypass phan lon xu ly nay).
         val sources = intArrayOf(
             prefSource,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            MediaRecorder.AudioSource.MIC
         ).distinct()
         var rec: AudioRecord? = null
         var usedSource = -1
@@ -2357,7 +2486,9 @@ class MainActivity : Activity() {
             return
         }
         recorder = rec
-        AppLog.log("MIC start source=$usedSource (${sourceName(usedSource)}) rate=24000 ch=1 fmt=PCM16 userGain=$prefGain")
+        noiseFloorDb = -55.0
+        micEffects = attachNoiseEffects(rec, prefNoiseFilter)
+        AppLog.log("MIC start source=$usedSource (${sourceName(usedSource)}) rate=24000 ch=1 fmt=PCM16 userGain=$prefGain noiseFilter=$prefNoiseFilter fx=${micEffects.size}")
         recording = true
         rec.startRecording()
         val t = Thread {
@@ -2413,6 +2544,7 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
         }
         recorder = null
+        releaseNoiseEffects()
         uplinkOpen = false
         AppLog.log("MIC off (server da nhan luot, che do auto)")
     }
@@ -2428,6 +2560,7 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
         }
         recorder = null
+        releaseNoiseEffects()
         val sid = sessionId
         val seq = listenSeq
         setState(State.IDLE)

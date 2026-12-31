@@ -1,0 +1,148 @@
+{
+ "sources": [
+  {
+   "created_at": "2026-12-03T22:05:00+07:00",
+   "id": "src-cat-cotich",
+   "kind": "co-tich",
+   "name": "Cổ Tích - Thần Thoại (SachHayOnline)",
+   "note": "Danh mục của web thư viện SachHayOnline — nơi các truyện cổ tích trong thư viện được lấy về.",
+   "url": "https://www.sachhayonline.com/danh-muc/co-tich-than-thoai"
+  },
+  {
+   "created_at": "2026-12-03T22:05:00+07:00",
+   "id": "src-cat-vhvn",
+   "kind": "van-hoc-viet-nam",
+   "name": "Văn Học Việt Nam (SachHayOnline)",
+   "note": "Danh mục văn học Việt Nam của SachHayOnline.",
+   "url": "https://www.sachhayonline.com/danh-muc/van-hoc-viet-nam-sach"
+  },
+  {
+   "created_at": "2026-12-03T22:05:00+07:00",
+   "id": "src-cat-vhtq",
+   "kind": "van-hoc-nuoc-ngoai",
+   "name": "Văn Học Nước Ngoài - Tiểu Thuyết Trung Quốc (SachHayOnline)",
+   "note": "Danh mục tiểu thuyết Trung Quốc của SachHayOnline (Thủy Hử, Tam Quốc, Tây Du Ký...).",
+   "url": "https://www.sachhayonline.com/danh-muc/tieu-thuyet-trung-quoc"
+  },
+  {
+   "created_at": "2026-12-03T22:05:00+07:00",
+   "id": "src-cat-vhpt",
+   "kind": "van-hoc-nuoc-ngoai",
+   "name": "Văn Học Nước Ngoài - Tiểu Thuyết Phương Tây (SachHayOnline)",
+   "note": "Danh mục tiểu thuyết phương Tây của SachHayOnline.",
+   "url": "https://www.sachhayonline.com/danh-muc/tieu-thuyet-phuong-tay"
+  },
+  {
+   "created_at": "2026-12-03T22:05:00+07:00",
+   "id": "src-cat-lichsu",
+   "kind": "lich-su",
+   "name": "Lịch Sử - Chính Trị (SachHayOnline)",
+   "note": "Danh mục lịch sử - chính trị của SachHayOnline.",
+   "url": "https://www.sachhayonline.com/danh-muc/lich-su-chinh-tri"
+  },
+  {
+   "created_at": "2026-12-03T22:05:00+07:00",
+   "id": "src-cat-thohay",
+   "kind": "tho-ca",
+   "name": "Thơ Hay (SachHayOnline)",
+   "note": "Danh mục thơ hay của SachHayOnline.",
+   "url": "https://www.sachhayonline.com/danh-muc/tho-hay"
+  },
+  {
+   "created_at": "2026-12-03T22:05:00+07:00",
+   "id": "src-cat-nghengu",
+   "kind": "tho-ca",
+   "name": "Thơ - Văn Học (NgheNgữ)",
+   "note": "Chuyên mục thơ - văn học của nghengu.vn — nơi Chiếc lược ngà và Vội vàng trong thư viện được lấy về.",
+   "url": "https://nghengu.vn/tho-van-hoc"
+  },
+  {
+   "created_at": "2026-12-03T22:05:00+07:00",
+   "id": "src-story-duahau",
+   "kind": "co-tich",
+   "name": "Sự tích dưa hấu",
+   "note": "URL đã có sẵn trong thư viện (thêm tay từ URL) — Kho Tàng Truyện Cổ Tích Việt Nam.",
+   "url": "https://www.sachhayonline.com/doc-online/su-tich-dua-hau/173231"
+  },
+  {
+   "created_at": "2026-12-03T22:05:00+07:00",
+   "id": "src-story-cayneu",
+   "kind": "co-tich",
+   "name": "Sự tích cây nêu ngày Tết",
+   "note": "URL đã có sẵn trong thư viện (thêm tay từ URL) — Kho Tàng Truyện Cổ Tích Việt Nam.",
+   "url": "https://www.sachhayonline.com/doc-online/su-tich-cay-neu-ngay-tet/173342"
+  },
+  {
+   "created_at": "2026-12-03T22:05:00+07:00",
+   "id": "src-story-thuyhu",
+   "kind": "van-hoc-nuoc-ngoai",
+   "name": "Thủy Hử",
+   "note": "URL đã có sẵn trong thư viện (thêm tay từ URL, trang Hồi kết) — bot tự leo lên mục lục cả bộ Thủy Hử.",
+   "url": "https://www.sachhayonline.com/tua-sach/thuy-hu/hoi-ket/2798"
+  },
+  {
+   "created_at": "2026-12-03T22:05:00+07:00",
+   "id": "src-story-chipheo",
+   "kind": "van-hoc-viet-nam",
+   "name": "Chí Phèo (Truyện ngắn Nam Cao)",
+   "note": "URL đã có sẵn trong thư viện (thêm tay từ URL, trang Chí Phèo) — bot tự leo lên mục lục tập Truyện ngắn Nam Cao.",
+   "url": "https://www.sachhayonline.com/tua-sach/truyen-ngan-nam-cao/chi-pheo/924"
+  },
+  {
+   "created_at": "2026-12-03T22:05:00+07:00",
+   "id": "src-story-tatden",
+   "kind": "van-hoc-viet-nam",
+   "name": "Tắt đèn (Ngô Tất Tố)",
+   "note": "URL đã có sẵn trong thư viện (thêm tay từ URL, trang Chương XX) — bot tự leo lên mục lục cả bộ Tắt đèn.",
+   "url": "https://www.sachhayonline.com/tua-sach/tat-den/chuong-xx/845"
+  },
+  {
+   "created_at": "2026-12-03T22:05:00+07:00",
+   "id": "src-story-luocnga",
+   "kind": "van-hoc-viet-nam",
+   "name": "Chiếc lược ngà",
+   "note": "URL đã có sẵn trong thư viện (thêm tay từ URL).",
+   "url": "https://nghengu.vn/tho-van-hoc/chiec-luoc-nga-6496.html"
+  },
+  {
+   "created_at": "2026-12-03T22:05:00+07:00",
+   "id": "src-story-voivang",
+   "kind": "tho-ca",
+   "name": "Vội vàng - Xuân Diệu",
+   "note": "URL đã có sẵn trong thư viện (thêm tay từ URL).",
+   "url": "https://nghengu.vn/tho-van-hoc/voi-vang-13-cau-dau-13656.html"
+  },
+  {
+   "id": "68e2d6accfaa",
+   "name": "Truyện cổ tích ngắn dễ kể (TruyenCoTich.com.vn)",
+   "kind": "co-tich",
+   "url": "https://truyencotich.com.vn/ko/chu-de/truyen-ngan-de-ke",
+   "note": "260 truyen ngan, text sach 1-2k ky tu/truyen, da test trich 2027-01-01",
+   "created_at": "2026-12-31T17:05:32"
+  },
+  {
+   "id": "49d730651a6b",
+   "name": "Cổ tích Việt Nam (VanVN)",
+   "kind": "co-tich",
+   "url": "https://vanvn.net/truyen/co-tich-viet-nam/",
+   "note": "gan 300 truyen dan gian, da test trich danh sach 30/trang 2027-01-01",
+   "created_at": "2026-12-31T17:05:32"
+  },
+  {
+   "id": "2f8a33e716c0",
+   "name": "Góc Truyện Xưa - Tiền chiến & Cổ tích",
+   "kind": "van-hoc-viet-nam",
+   "url": "https://goc-truyen-xua.online/",
+   "note": "19 tieu thuyet tien chien + 57 co tich, text sach, da test 2027-01-01",
+   "created_at": "2026-12-31T17:05:32"
+  },
+  {
+   "id": "943d94efd843",
+   "name": "Vườn Cổ Tích - Cổ tích Việt cho bé",
+   "kind": "co-tich",
+   "url": "https://VuonCoTich.vn/truyen-co-tich-viet-nam",
+   "note": "68 truyen thieu nhi ngan, da test trich 2027-01-01",
+   "created_at": "2026-12-31T17:05:32"
+  }
+ ]
+}

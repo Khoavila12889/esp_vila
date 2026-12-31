@@ -49,6 +49,12 @@ SESSIONS = {}  # token -> expiry epoch
 
 SESSION_FILE = os.path.join(APP_DIR, "sessions.json")
 
+# [GF DIAG] Nhan log chan doan tu app dien thoai (Nghe2) — ghi file rieng,
+# chi nhan POST kem key, khong can dang nhap panel.
+DIAG_KEY = "nghe2diag-a0072d76a957f2ab"
+DIAG_LOG = os.path.join(APP_DIR, "diag.log")
+DIAG_MAX_BYTES = 512 * 1024
+
 
 def _save_sessions():
     try:
@@ -73,15 +79,86 @@ except Exception:
 
 ASR_MODEL_OPTIONS = ["whisper-large-v3", "whisper-large-v3-turbo"]
 LLM_MODEL_OPTIONS = [
-    "gemini-3.5-flash-lite",
-    "gemini-3.5-flash",
-    "gemini-3-flash-preview",
+    # Ten route DAY DU cho gateway 9Router — route ag/ la route con song.
+    # Ten tran (khong tien to) bi gateway day sang nhanh gemini/ da chet
+    # (403/503); "gemini-3-flash-preview" chet o ca hai nhanh nen bo han.
+    # Ca 3 ten duoi da kiem chung HTTP 200 tren gateway ngay 2026-12-03.
+    # build_edits co them lop chuan hoa theo route de form/app cu gui
+    # ten tran cung khong lam hong cau hinh.
     "ag/gemini-3-flash",
+    "ag/gemini-3.5-flash",
+    "ag/gemini-3.5-flash-lite",
 ]
+LLM_GATEWAY_BASE = "https://api.goldenfarm.com.vn/v1"
+LLM_OPENAI_BASE = "https://api.openai.com/v1"
+LLM_OPENAI_MODEL = "gpt-6-luna"
+# Gemini direct bang API key ca nhan (AI Studio). Model chon theo do that
+# 31/12/2026: gemini-3.1-flash-lite first-token 0.84s + tool-call OK;
+# pro-latest/3.1-pro 429 quota, 3.5/3.6/3.8-flash timeout/503.
+# llm_openai.py khong gui thinking cho googleapis nen het loi 400 cu.
+LLM_GEMINI_DIRECT_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
+LLM_GEMINI_DIRECT_MODEL = "gemini-3.1-flash-lite"
 LLM_BASE_OPTIONS = [
-    ("https://generativelanguage.googleapis.com/v1beta/openai", "Gemini direct (Google)"),
-    ("https://api.goldenfarm.com.vn/v1", "Gateway 9Router (api.goldenfarm.com.vn)"),
+    (LLM_GEMINI_DIRECT_BASE, "Gemini ca nhan direct (generativelanguage.googleapis.com)"),
+    (LLM_GATEWAY_BASE, "Gemini qua Gateway 9Router (api.goldenfarm.com.vn)"),
+    (LLM_OPENAI_BASE, "OpenAI GPT-6 Luna (api.openai.com)"),
 ]
+LLM_PRESETS = {
+    "gemini-pro": {"label": "Gemini ca nhan direct (gemini-3.1-flash-lite)", "base_url": LLM_GEMINI_DIRECT_BASE, "model_name": LLM_GEMINI_DIRECT_MODEL, "key_field": "llm_gemini_pro_apikey"},
+    "gemini": {"label": "Gemini ag/gemini-3-flash qua 9Router", "base_url": LLM_GATEWAY_BASE, "model_name": "ag/gemini-3-flash", "key_field": "llm_apikey"},
+    "openai-luna": {"label": "OpenAI GPT-6 Luna", "base_url": LLM_OPENAI_BASE, "model_name": LLM_OPENAI_MODEL, "key_field": "llm_openai_apikey"},
+}
+
+
+def classify_llm_key(key):
+    """Nhan dien nha cung cap theo dinh dang key. Tra preset_id hoac None.
+
+    Gemini AI Studio: AQ.... (53 ky tu) hoac AIza... (39).
+    OpenAI: sk-proj-... dai (>=80). 9Router: sk-... ngan (35).
+    Khong chac chan thi None de panel bao loi ro, khong ghi de im lang.
+    """
+    k = str(key or "").strip()
+    if k.startswith("AQ.") or k.startswith("AIza"):
+        return "gemini-pro"
+    if k.startswith("sk-proj-") or (k.startswith("sk-") and len(k) >= 80):
+        return "openai-luna"
+    if k.startswith("sk-") and 20 <= len(k) <= 60:
+        return "gemini"
+    return None
+LLM_VAULT_PATH = os.path.join(APP_DIR, "llm_keys.json")
+
+
+def load_llm_vault():
+    try:
+        with open(LLM_VAULT_PATH, "r", encoding="utf-8") as f:
+            v = json.load(f)
+        return v if isinstance(v, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_llm_vault(vault):
+    tmp = LLM_VAULT_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(vault, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, LLM_VAULT_PATH)
+
+
+def detect_llm_preset(blk):
+    base = str((blk or {}).get("base_url", (blk or {}).get("url", ""))).rstrip("/")
+    model = str((blk or {}).get("model_name", ""))
+    if base == LLM_OPENAI_BASE and model == LLM_OPENAI_MODEL:
+        return "openai-luna"
+    if base == LLM_GEMINI_DIRECT_BASE:
+        return "gemini-pro"
+    if base == LLM_GATEWAY_BASE:
+        return "gemini"
+    return "custom"
+
+
+def redact_secret_text(text):
+    return re.sub(r"(sk-[A-Za-z0-9_-]{6})[A-Za-z0-9_-]*", r"\1***", str(text or ""))
 TTS_VOICE_SUGGESTIONS = {
     "GoogleTTS": [
         "vi-VN-Neural2-A", "vi-VN-Neural2-D",
@@ -206,7 +283,7 @@ def check_password(password):
 
 
 def oplog(message):
-    line = "%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), message)
+    line = "%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), redact_secret_text(message))
     try:
         with open(OPLOG_FILE, "a", encoding="utf-8") as f:
             f.write(line)
@@ -549,18 +626,79 @@ def build_edits(form, data):
     if llm_name and isinstance(data.get("LLM", {}).get(llm_name), dict):
         blk = data["LLM"][llm_name]
         if blk.get("type") == "openai":
-            llm_model = resolve(form, "llm_model")
+            preset_id = form.get("llm_preset", "").strip()
+            # Tu nhan dien loai key anh nhap tay (chot 31/12/2026): key
+            # Gemini ca nhan (AQ./AIza), OpenAI (sk-proj-/sk- dai), 9Router
+            # (sk- ngan) tu keo dung preset/model/base + ngan vault rieng,
+            # bat ke app/panel dang chon route nao. Key mo ho thi bao loi
+            # ro tieng Viet, khong ghi de im lang vao cau hinh sai.
+            _entered = {}
+            for _field in ("llm_gemini_pro_apikey", "llm_openai_apikey", "llm_apikey"):
+                _v = form.get(_field, "").strip()
+                if _v:
+                    _entered[_field] = _v
+            _classified = {}
+            for _field, _v in _entered.items():
+                _pid = classify_llm_key(_v)
+                if _pid is None:
+                    raise SaveError(
+                        "Không nhận diện được loại API key vừa nhập (định dạng lạ). "
+                        "Hãy chọn đúng Preset LLM và nhập key vào ô riêng của nhà cung cấp đó; "
+                        "chưa lưu gì để tránh ghi đè sai cấu hình."
+                    )
+                _classified.setdefault(_pid, _v)
+            if len(_classified) > 1:
+                raise SaveError(
+                    "Đang nhập key của nhiều nhà cung cấp cùng lúc (%s). "
+                    "Chỉ nhập một key mỗi lần lưu; chưa lưu gì."
+                    % ", ".join(LLM_PRESETS[p]["label"] for p in _classified)
+                )
+            vault = load_llm_vault()
+            current_preset = detect_llm_preset(blk)
+            # Bao toan key dang active vao dung ngan theo dinh dang key
+            # (ke ca khi cau hinh dang lech duong nhu su co 31/12/2026).
+            _cur_key = str(blk.get("api_key", "")).strip()
+            if _cur_key:
+                _cur_pid = classify_llm_key(_cur_key) or (
+                    current_preset if current_preset in LLM_PRESETS else None)
+                if _cur_pid:
+                    vault[_cur_pid] = _cur_key
+            # Don ngan vault bi ghi lech truoc day (vd key AQ nam o ngan
+            # gemini/9Router): key da co ngan dung theo dinh dang roi.
+            for _pid in list(vault):
+                _cls = classify_llm_key(vault.get(_pid, ""))
+                if _cls and _cls != _pid:
+                    vault.setdefault(_cls, vault[_pid])
+                    del vault[_pid]
+            if _classified:
+                preset_id = next(iter(_classified))
+            elif _cur_key and classify_llm_key(_cur_key) and classify_llm_key(_cur_key) != current_preset:
+                # Cau hinh dang lech duong + luu trong: tu chua ve dung nha.
+                preset_id = classify_llm_key(_cur_key)
+            elif preset_id not in LLM_PRESETS:
+                # Khong nhap key + preset khong ro: giu nguyen dang dung.
+                preset_id = current_preset if current_preset in LLM_PRESETS else "gemini"
+            preset = LLM_PRESETS[preset_id]
+            llm_model = preset["model_name"]
+            llm_base = preset["base_url"]
+            key = _classified.get(preset_id) or vault.get(preset_id, "")
+            if not key:
+                raise SaveError(
+                    "Chưa có API key cho preset %s. Hãy nhập key vào ô riêng của nhà cung cấp đó rồi lưu lại; "
+                    "key không được ghi vào source." % preset["label"]
+                )
+            vault[preset_id] = key
+            save_llm_vault(vault)
+            notes.append("Đã áp preset LLM: %s." % preset["label"])
             if "model_name" in blk and llm_model:
                 add(("LLM", llm_name, "model_name"), llm_model)
-            llm_base = resolve(form, "llm_base_url")
             if llm_base:
                 if "base_url" in blk:
                     add(("LLM", llm_name, "base_url"), llm_base)
                 if "url" in blk:
                     add(("LLM", llm_name, "url"), llm_base)
-            new_key = form.get("llm_apikey", "").strip()
-            if new_key:
-                add(("LLM", llm_name, "api_key"), new_key, secret=True)
+            if key:
+                add(("LLM", llm_name, "api_key"), key, secret=True)
         else:
             notes.append(
                 "LLM đang dùng provider type=%s (không phải openai) — panel chỉ hiển thị, không ghi đè."
@@ -580,6 +718,19 @@ def build_edits(form, data):
             voice = form.get("voice_sel_" + name, "").strip()
         if voice:
             add(("TTS", name, "voice"), voice)
+        raw_speed = form.get("speed_" + name, "").strip()
+        if raw_speed:
+            try:
+                speed_val = float(raw_speed)
+            except ValueError:
+                raise SaveError("Tốc độ đọc phải là số.")
+            if speed_val < 0.5 or speed_val > 1.5:
+                raise SaveError("Tốc độ đọc phải trong khoảng 0.5–1.5×.")
+            speed_s = ("%g" % speed_val)
+            if name == "EdgeTTS":
+                add(("TTS", name, "rate"), str(int(round((speed_val - 1) * 100))))
+            else:
+                add(("TTS", name, "speed"), speed_s)
         language = form.get("language_" + name, "").strip()
         if not language:
             raise SaveError(
@@ -613,6 +764,25 @@ def build_edits(form, data):
             add(("VAD", vad_name, "min_silence_duration_ms"), str(val))
 
     return edits, allowed, notes
+
+
+def _needs_server_restart(diffs, form):
+    """Chi restart container khi bam force_restart=1 hoac doi tham so khong hot-reload."""
+    if str(form.get("force_restart", "")).strip() == "1":
+        return True
+    for d in diffs or ():
+        if not d:
+            continue
+        if d == ("prompt",):
+            continue
+        if d[0] in ("TTS", "LLM", "ASR", "VAD"):
+            continue
+        if len(d) >= 2 and d[0] == "selected_module" and d[1] in ("TTS", "LLM", "ASR", "VAD"):
+            continue
+        if len(d) >= 2 and d[0] == "plugins" and d[1] == "web_search":
+            continue
+        return True
+    return False
 
 
 def apply_save(form):
@@ -679,22 +849,29 @@ def apply_save(form):
         oplog("[DRY-RUN] SAVE ok backup=%s fields=[%s]" % (backup_path, "; ".join(changed_desc)))
         return True, ["DRY-RUN: đã ghi vào bản copy, không restart container."], changed_desc, backup_path
 
-    rc, _, err = run_cmd(["docker", "restart", CONTAINER], timeout=120)
-    if rc != 0 or not wait_ota_ok(60):
-        # Rollback
-        shutil.copyfile(backup_path, CONFIG_PATH)
-        os.chmod(CONFIG_PATH, 0o600)
-        run_cmd(["docker", "restart", CONTAINER], timeout=120)
-        wait_ota_ok(60)
-        oplog("SAVE FAIL rollback=%s err=%s" % (backup_path, (err or "")[-200:]))
-        raise SaveError(
-            "Restart/health-check thất bại (%s). Đã khôi phục backup và restart lại bản cũ."
-            % ((err or "OTA không trả 200")[-200:])
-        )
-    oplog("SAVE ok backup=%s fields=[%s]" % (backup_path, "; ".join(changed_desc)))
+    need_restart = _needs_server_restart(diffs, form)
+    if need_restart:
+        rc, _, err = run_cmd(["docker", "restart", CONTAINER], timeout=120)
+        if rc != 0 or not wait_ota_ok(60):
+            # Rollback
+            shutil.copyfile(backup_path, CONFIG_PATH)
+            os.chmod(CONFIG_PATH, 0o600)
+            run_cmd(["docker", "restart", CONTAINER], timeout=120)
+            wait_ota_ok(60)
+            oplog("SAVE FAIL rollback=%s err=%s" % (backup_path, (err or "")[-200:]))
+            raise SaveError(
+                "Restart/health-check thất bại (%s). Đã khôi phục backup và restart lại bản cũ."
+                % ((err or "OTA không trả 200")[-200:])
+            )
+        oplog("SAVE ok (restarted) backup=%s fields=[%s]" % (backup_path, "; ".join(changed_desc)))
+        out_notes = ["🔄 Đã khởi động lại container và kiểm tra OTA khỏe."]
+    else:
+        oplog("SAVE HOT ok backup=%s fields=[%s]" % (backup_path, "; ".join(changed_desc)))
+        out_notes = ["⚡ Đã áp dụng nóng ngay lập tức — KHÔNG restart server, giữ nguyên kết nối đang mở."]
+
     # [GF TTS-SVC] Dong bo service engine theo giong TTS vua chon
     tts_services_reconcile((new_data.get("selected_module", {}) or {}).get("TTS", ""))
-    return True, [], changed_desc, backup_path
+    return True, out_notes, changed_desc, backup_path
 
 
 def apply_restore(backup_name):
@@ -858,6 +1035,19 @@ form:has(.preset-radio[value="chirp"]:checked) .custom-asr-fields{display:none}
 .mp3done .acts{display:flex;gap:8px;margin-top:10px}
 .mp3done .acts .dlbtn{flex:1}
 #mp3player{border-radius:10px;background:#171e2e;padding:6px;width:100%}
+.mp3tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
+.mp3tools input[type=search]{flex:1 1 160px;min-width:0}
+.mp3tools .mp3all{display:inline-flex;align-items:center;gap:6px;color:#aebbd2;font-size:14px;white-space:nowrap}
+.mp3tools .mp3count{color:#8fa1bd;font-size:13px;white-space:nowrap;margin-left:auto}
+.mp3tools .dlbtn:disabled{opacity:.45}
+.mp3row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  border-top:1px dashed #33456b;padding:10px 0}
+.mp3row .chk{flex:none;width:22px;height:22px;margin:0;accent-color:#22c55e}
+.mp3row .fname{flex:1 1 150px;min-width:0;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;font-size:14px}
+.mp3row .meta{color:#8fa1bd;font-size:12px}
+.mp3row .acts{display:flex;gap:8px;flex:none;flex-wrap:wrap}
+.mp3row.playing{background:#10241a;border-radius:8px;box-shadow:inset 0 0 0 1px #22c55e}
 
 /* ---------- Log ---------- */
 pre{background:#0a0f1c;border:1px solid #26314a;border-radius:8px;padding:10px;
@@ -881,8 +1071,189 @@ pre{background:#0a0f1c;border:1px solid #26314a;border-radius:8px;padding:10px;
   .libtabs button{width:100%}
   audio{width:100%}
 }
-"""
 
+/* ---------- Nghé UI Design System (Aurora Dark + Glass + Micro-Motion) ---------- */
+:root{
+  --ng-bg:#0a0f1e;--ng-surface:#0f1730;--ng-surface-2:#162040;
+  --ng-border:rgba(148,163,196,.18);--ng-border-hi:rgba(56,189,248,.38);
+  --ng-text:#eef2ff;--ng-muted:#94a3c4;--ng-accent:#38bdf8;
+  --ng-ok:#22c55e;--ng-emerald:#10b981;--ng-cyan:#06b6d4;
+  --ng-blue:#3b82f6;--ng-violet:#8b5cf6;--ng-pink:#ec4899;
+  --ng-warn:#f59e0b;--ng-bad:#ef4444;
+  --ng-r-card:16px;--ng-r-ctrl:12px;--ng-r-pill:999px;
+}
+body{
+  background:
+    radial-gradient(920px 520px at 8% -6%,rgba(59,130,246,.22),transparent 62%),
+    radial-gradient(760px 460px at 95% 4%,rgba(139,92,246,.20),transparent 60%),
+    radial-gradient(640px 420px at 50% 108%,rgba(16,185,129,.12),transparent 60%),
+    var(--ng-bg);
+  color:var(--ng-text);min-height:100vh;background-attachment:fixed;
+}
+.wrap{max-width:960px}
+.ng-hero{
+  display:flex;align-items:center;gap:14px;padding:18px 20px;margin:0 0 14px;
+  border-radius:var(--ng-r-card);
+  background:linear-gradient(135deg,rgba(15,23,48,.92),rgba(22,32,64,.82));
+  border:1px solid var(--ng-border);
+  box-shadow:0 12px 32px rgba(2,6,23,.48),inset 0 1px 0 rgba(255,255,255,.07);
+}
+.ng-hero-meta{flex:1;min-width:0}
+.ng-hero h1{margin:0;font-size:21px;line-height:1.25;letter-spacing:-.01em}
+.ng-hero-sub{color:var(--ng-muted);font-size:12px;margin-top:4px;overflow-wrap:anywhere}
+.ng-live-pill{
+  display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:var(--ng-r-pill);
+  font-size:11.5px;font-weight:700;color:#a7f3d0;
+  background:linear-gradient(135deg,rgba(16,185,129,.22),rgba(6,182,212,.16));
+  border:1px solid rgba(16,185,129,.42);white-space:nowrap;
+}
+.ng-orb{
+  width:42px;height:42px;flex:0 0 42px;border-radius:50%;position:relative;
+  background:radial-gradient(circle at 32% 30%,#7dd3fc 0%,#3b82f6 42%,#8b5cf6 78%,#1e1b4b 100%);
+  box-shadow:0 0 24px rgba(56,189,248,.42),inset 0 -4px 10px rgba(10,15,30,.55);
+  animation:ng-breathe 3.6s ease-in-out infinite;
+}
+.ng-orb::after{
+  content:"";position:absolute;inset:-4px;border-radius:50%;
+  border:1px solid rgba(56,189,248,.34);animation:ng-halo 3.6s ease-out infinite;
+}
+@keyframes ng-breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.06)}}
+@keyframes ng-halo{0%{transform:scale(.95);opacity:.65}75%,100%{transform:scale(1.24);opacity:0}}
+.ng-eq{display:inline-flex;align-items:flex-end;gap:2.5px;height:14px;margin-right:4px}
+.ng-eq span{
+  width:3px;border-radius:2px;background:linear-gradient(180deg,var(--ng-cyan),var(--ng-violet));
+  animation:ng-bars .95s ease-in-out infinite alternate;
+}
+.ng-eq span:nth-child(2){animation-delay:.18s}
+.ng-eq span:nth-child(3){animation-delay:.36s}
+.ng-eq span:nth-child(4){animation-delay:.12s}
+@keyframes ng-bars{0%{height:4px;opacity:.55}100%{height:14px;opacity:1}}
+.ng-nav{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
+.ng-nav a{
+  display:inline-flex;align-items:center;gap:6px;padding:8px 13px;border-radius:var(--ng-r-pill);
+  background:rgba(15,23,48,.78);border:1px solid var(--ng-border);color:var(--ng-text);
+  text-decoration:none;font-size:13px;font-weight:600;transition:all .16s ease;
+}
+.ng-nav a:hover{border-color:var(--ng-border-hi);background:var(--ng-surface-2);transform:translateY(-1px)}
+.ng-nav a.act{
+  background:linear-gradient(135deg,rgba(59,130,246,.32),rgba(139,92,246,.28));
+  border-color:var(--ng-border-hi);color:#fff;
+}
+.ng-ico{width:16px;height:16px;vertical-align:-3px;flex:0 0 auto;opacity:.92}
+.card{
+  background:linear-gradient(180deg,rgba(15,23,48,.92),rgba(12,19,39,.92));
+  border:1px solid var(--ng-border);border-radius:var(--ng-r-card);
+  box-shadow:0 10px 26px rgba(2,6,23,.4),inset 0 1px 0 rgba(255,255,255,.05);
+}
+.card h2{display:flex;align-items:center;gap:8px;font-size:16.5px;margin-bottom:12px}
+.strip{gap:8px;margin-bottom:14px}
+.chip{
+  background:rgba(15,23,48,.86);border:1px solid var(--ng-border);
+  border-radius:var(--ng-r-pill);padding:6px 12px;transition:border-color .16s ease;
+}
+.chip:hover{border-color:var(--ng-border-hi)}
+input,select,textarea{
+  background:rgba(10,15,30,.82);border:1px solid var(--ng-border);
+  border-radius:var(--ng-r-ctrl);color:var(--ng-text);transition:border-color .15s ease,box-shadow .15s ease;
+}
+input:focus,select:focus,textarea:focus{
+  outline:none;border-color:var(--ng-cyan);box-shadow:0 0 0 3px rgba(6,182,212,.16);
+}
+.btn,button[type=submit]{
+  border-radius:var(--ng-r-ctrl);
+  background:linear-gradient(135deg,var(--ng-emerald),var(--ng-cyan));color:#041218;font-weight:700;
+  border:1px solid rgba(255,255,255,.14);box-shadow:0 6px 18px rgba(16,185,129,.25);
+  transition:transform .12s ease,filter .16s ease;
+}
+.btn:hover{filter:brightness(1.07)}
+.btn:active{transform:scale(.98)}
+.btn.danger{background:linear-gradient(135deg,#ef4444,#b91c1c);color:#fff;box-shadow:0 6px 18px rgba(239,68,68,.24)}
+.btn.sec{background:rgba(22,32,64,.9);color:var(--ng-text);border:1px solid var(--ng-border);box-shadow:none}
+.preset-card{
+  background:rgba(10,15,30,.64);border:1px solid var(--ng-border);border-radius:var(--ng-r-ctrl);
+  transition:border-color .16s ease,background .16s ease,transform .12s ease;
+}
+.preset-card:has(input:checked){
+  border-color:var(--ng-cyan);background:linear-gradient(135deg,rgba(6,182,212,.16),rgba(59,130,246,.14));
+  box-shadow:0 0 0 1px rgba(6,182,212,.25);
+}
+.ng-tts-pills{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 14px}
+.ng-tts-pill{
+  display:inline-flex;align-items:center;gap:7px;padding:9px 13px;border-radius:var(--ng-r-pill);
+  background:rgba(10,15,30,.72);border:1px solid var(--ng-border);cursor:pointer;font-size:13.5px;font-weight:600;
+  transition:all .15s ease;user-select:none;
+}
+.ng-tts-pill input{width:auto;margin:0;accent-color:var(--ng-cyan)}
+.ng-tts-pill.is-active,.ng-tts-pill:has(input:checked){
+  background:linear-gradient(135deg,rgba(16,185,129,.22),rgba(6,182,212,.2));
+  border-color:var(--ng-cyan);color:#ecfeff;box-shadow:0 4px 14px rgba(6,182,212,.18);
+}
+.tts-box{margin-top:8px;border:1px solid var(--ng-border);border-radius:var(--ng-r-ctrl);padding:12px 14px;background:rgba(10,15,30,.5)}
+.tts-box.is-hidden{display:none}
+.tts-box.is-active{border-color:rgba(6,182,212,.45);background:linear-gradient(180deg,rgba(15,28,58,.82),rgba(10,15,30,.68))}
+details.ng-details{
+  margin-top:10px;border:1px dashed var(--ng-border);border-radius:var(--ng-r-ctrl);
+  padding:8px 12px;background:rgba(10,15,30,.4);
+}
+details.ng-details>summary{
+  cursor:pointer;font-size:13px;font-weight:600;color:var(--ng-muted);list-style:none;
+  display:flex;align-items:center;justify-content:space-between;padding:4px 0;
+}
+details.ng-details>summary::-webkit-details-marker{display:none}
+details.ng-details>summary::after{content:"▸";font-size:12px;transition:transform .16s ease}
+details.ng-details[open]>summary::after{transform:rotate(90deg);color:var(--ng-cyan)}
+details.ng-details[open]>summary{color:var(--ng-text);margin-bottom:8px}
+.savebar{
+  position:sticky;bottom:10px;z-index:20;margin:14px 0 0;padding:10px;border-radius:var(--ng-r-card);
+  background:rgba(10,15,30,.92);border:1px solid var(--ng-border-hi);
+  backdrop-filter:blur(10px);display:flex;flex-wrap:wrap;gap:10px;align-items:center;
+}
+.savebar .btn{flex:1 1 260px}
+.ok{background:rgba(16,185,129,.14);border:1px solid rgba(34,197,94,.42);border-radius:var(--ng-r-ctrl)}
+.err{background:rgba(239,68,68,.15);border:1px solid rgba(239,68,68,.44);border-radius:var(--ng-r-ctrl)}
+.warn{background:rgba(245,158,11,.13);border:1px solid rgba(245,158,11,.4);border-radius:var(--ng-r-ctrl)}
+.ng-login-card{max-width:440px;margin:32px auto}
+@media (prefers-reduced-motion:reduce){
+  .ng-orb,.ng-orb::after,.ng-eq span{animation:none!important}
+  *{transition:none!important}
+}
+/* ===== Voice Studio Pro Max (2026-12-26) ===== */
+.vs-shell{max-width:760px;margin:0 auto;padding:8px 2px 96px}
+.vs-hero{position:relative;overflow:hidden;border:1px solid rgba(126,217,87,.35);border-radius:24px;padding:24px 22px;margin:10px 0 16px;background:radial-gradient(520px 260px at 85% -40%,rgba(126,217,87,.35),transparent 60%),linear-gradient(145deg,#0a5b35,#07351f 62%,#0b1120);box-shadow:0 18px 44px rgba(0,0,0,.35)}
+.vs-hero h1{font-size:30px;line-height:1.12;margin:0 0 8px;letter-spacing:-.02em}
+.vs-hero p{margin:0;color:#d7f5cf;font-size:15px;line-height:1.55}
+.vs-live{display:inline-flex;align-items:center;gap:8px;margin-top:16px;padding:8px 12px;border-radius:999px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.22);font-weight:700;font-size:14px}
+.vs-live i{width:10px;height:10px;border-radius:50%;background:#7ed957;box-shadow:0 0 0 5px rgba(126,217,87,.18)}
+.vs-card{background:linear-gradient(180deg,#172237,#121a2b);border:1px solid #2a3852;border-radius:20px;padding:20px;margin-bottom:14px;box-shadow:0 10px 28px rgba(0,0,0,.24)}
+.vs-card h2{font-size:18px;margin:0 0 6px;color:#fff}
+.vs-card h2:before{display:none}
+.vs-sub{color:#9fb0cc;font-size:14px;line-height:1.5;margin:0 0 14px}
+.vs-providers{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px}
+.vs-provider{margin:0;cursor:pointer}
+.vs-provider input{position:absolute;opacity:0;pointer-events:none}
+.vs-provider span{display:flex;flex-direction:column;gap:4px;min-height:76px;padding:14px;border-radius:16px;border:1px solid #33456b;background:#0b1120;color:#dbeafe;transition:.16s}
+.vs-provider small{color:#8fa1bd;font-weight:500;line-height:1.35}
+.vs-provider input:checked+span{border-color:#7ed957;background:linear-gradient(160deg,rgba(10,91,53,.85),rgba(11,17,32,.95));box-shadow:0 0 0 3px rgba(126,217,87,.16)}
+.vs-provider input:focus-visible+span{outline:3px solid #7ed957;outline-offset:2px}
+.vs-speed-head{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.vs-speed-val{font-size:30px;font-weight:850;color:#7ed957;letter-spacing:-.03em}
+.vs-range{width:100%;height:48px;accent-color:#22c55e;cursor:pointer}
+.vs-presets{display:flex;flex-wrap:wrap;gap:8px}
+.vs-presets button{min-height:44px;padding:9px 14px;border-radius:999px;border:1px solid #33456b;background:#0b1120;color:#dbeafe;font-weight:700;cursor:pointer}
+.vs-presets button.on{background:#0a5b35;border-color:#7ed957;color:#fff}
+.vs-actions{position:sticky;bottom:10px;z-index:8;display:grid;grid-template-columns:1fr 1.35fr;gap:10px;padding:10px;border-radius:20px;background:rgba(11,17,32,.92);border:1px solid #2a3852;backdrop-filter:blur(14px)}
+.vs-actions button{min-height:58px;border-radius:15px;border:0;font-size:17px;font-weight:850;cursor:pointer}
+.vs-preview{background:#23406b;color:#fff}
+.vs-save{background:linear-gradient(180deg,#12a150,#0a5b35);color:#fff;box-shadow:0 10px 24px rgba(10,91,53,.4)}
+.vs-actions button:disabled{opacity:.55;cursor:wait}
+.vs-toast{display:none;margin:0 0 14px;padding:14px 16px;border-radius:15px;font-weight:700;line-height:1.45}
+.vs-toast.ok{display:block;background:#14532d;border:1px solid #22c55e}
+.vs-toast.err{display:block;background:#5b1a1a;border:1px solid #ef4444}
+.vs-admin{display:flex;justify-content:space-between;gap:12px;align-items:center;color:#8fa1bd;font-size:14px;padding:4px 4px 18px}
+.vs-admin a{font-weight:750}
+@media(max-width:560px){.vs-hero h1{font-size:27px}.vs-actions{grid-template-columns:1fr 1.2fr}.vs-card{padding:17px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+"""
 
 def esc(v):
     return html.escape("" if v is None else str(v), quote=True)
@@ -930,11 +1301,61 @@ def lib_add(title, typ, content, source):
     return item
 
 
+# ===================== [GF ONLINE-SRC] Nguon truyen online =====================
+SRC_PATH = os.path.join(os.path.dirname(CONFIG_PATH), "library_sources.json")
+SRC_KINDS = {
+    "co-tich": "Cổ tích",
+    "van-hoc-viet-nam": "Văn học Việt Nam",
+    "van-hoc-nuoc-ngoai": "Văn học nước ngoài",
+    "lich-su": "Lịch sử",
+    "tho-ca": "Thơ ca",
+    "truyen": "Truyện",
+    "van-hoc": "Văn học",
+    "sach-noi": "Sách nói",
+    "ebook": "Ebook",
+    "khac": "Khác",
+}
+
+
+def src_load():
+    try:
+        with open(SRC_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        srcs = data.get("sources", []) if isinstance(data, dict) else data
+        return [s for s in srcs if isinstance(s, dict)]
+    except Exception:
+        return []
+
+
+def src_save(srcs):
+    tmp = SRC_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"sources": srcs}, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, SRC_PATH)
+
+
+def src_add(name, url, kind, note):
+    srcs = src_load()
+    entry = {
+        "id": "src-" + secrets.token_hex(4),
+        "name": name.strip(),
+        "url": url.strip(),
+        "kind": kind if kind in SRC_KINDS else "khac",
+        "note": note.strip(),
+        "created_at": datetime.now(timezone(timedelta(hours=7))).isoformat(),
+    }
+    srcs.append(entry)
+    src_save(srcs)
+    return entry
+
+
 class _Extractor(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.title = ""
         self.paras = []
+        self.article_paras = []
+        self._article = 0
         self._in_title = False
         self._cur = None
         self._skip = 0
@@ -942,6 +1363,8 @@ class _Extractor(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if tag in ("script", "style", "noscript", "nav", "footer", "header"):
             self._skip += 1
+        elif tag == "article":
+            self._article += 1
         elif tag == "title":
             self._in_title = True
         elif tag in ("p", "h1", "h2", "li", "blockquote") and not self._skip:
@@ -950,12 +1373,16 @@ class _Extractor(HTMLParser):
     def handle_endtag(self, tag):
         if tag in ("script", "style", "noscript", "nav", "footer", "header") and self._skip:
             self._skip -= 1
+        elif tag == "article" and self._article:
+            self._article -= 1
         elif tag == "title":
             self._in_title = False
         elif tag in ("p", "h1", "h2", "li", "blockquote") and self._cur is not None:
             txt = " ".join("".join(self._cur).split())
             if len(txt) >= 2:
                 self.paras.append(txt)
+                if self._article > 0:
+                    self.article_paras.append(txt)
             self._cur = None
 
     def handle_data(self, data):
@@ -980,9 +1407,10 @@ def lib_fetch_url(url):
         return "", text.strip()
     ex = _Extractor()
     ex.feed(text)
-    body = "\n\n".join(p for p in ex.paras if len(p) >= 40)
+    src = ex.article_paras if len("\n\n".join(ex.article_paras)) >= 200 else ex.paras
+    body = "\n\n".join(p for p in src if len(p) >= 40)
     if len(body) < 200:
-        body = "\n\n".join(ex.paras)
+        body = "\n\n".join(src)
     return ex.title.strip(), body.strip()
 
 
@@ -1112,19 +1540,116 @@ def tts_services_reconcile(selected_name):
     threading.Thread(target=_run, daemon=True).start()
 
 
+# [GF TTS-SVC] Dem tham chieu job dang muon engine + gioi han 2 job song
+# song moi engine local. Truoc day moi job tu tat engine khi xong: job xong
+# som tat engine duoi chan job dang chay -> loi 111 Connection refused;
+# nhieu job song song cung khien engine tra 429. Nay chi job cuoi cung
+# moi tat engine, job thua 2 phai xep hang cho.
+_BORROW_LOCK = threading.Lock()
+_BORROW_COUNT = {}
+_BORROW_SEM = {}
+_BORROW_OWNED = set()
+
+
 def _tts_borrow_engine(block_name):
-    """Job render (MP3/thu vien) can engine local: bat neu dang tat.
-    Tra ve ten block phai tat lai sau job (khi khong phai giong dang chon)."""
+    """Job render (MP3/thu vien) can engine local: bat neu dang tat va
+    gioi han so job song song dung engine (khop max_streams cua engine).
+    Luon tra ve ten block de release doi xung, ke ca khi la giong dang chon."""
     if block_name not in TTS_LOCAL_SERVICES:
         return ""
     selected, _ = lib_tts_block()
+    sem = _BORROW_SEM.setdefault(block_name, threading.Semaphore(2))
+    sem.acquire()
+    with _BORROW_LOCK:
+        _BORROW_COUNT[block_name] = _BORROW_COUNT.get(block_name, 0) + 1
+        if block_name != selected:
+            _BORROW_OWNED.add(block_name)
     _svc_ensure_running(block_name)
-    return "" if block_name == selected else block_name
+    return block_name
 
 
 def _tts_release_engine(block_name):
-    if block_name:
+    if not block_name:
+        return
+    last = False
+    owned = False
+    with _BORROW_LOCK:
+        n = _BORROW_COUNT.get(block_name, 0) - 1
+        if n > 0:
+            _BORROW_COUNT[block_name] = n
+        else:
+            _BORROW_COUNT.pop(block_name, None)
+            last = True
+            owned = block_name in _BORROW_OWNED
+            _BORROW_OWNED.discard(block_name)
+    sem = _BORROW_SEM.get(block_name)
+    if sem:
+        try:
+            sem.release()
+        except ValueError:
+            pass
+    if last and owned:
         _svc_stop(block_name)
+
+
+
+def _fix_wav_header(audio):
+    """VieNeu/VietVoice tra WAV streaming: RIFF/data size = 0xFFFFFFFF.
+    Android MediaPlayer (app Nghe2 nghe thu) khong phat duoc file nhu vay
+    (im lang, khong bao loi). Ghi lai dung kich thuoc that."""
+    try:
+        if len(audio) < 44 or audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
+            return audio
+        b = bytearray(audio)
+        b[4:8] = (len(b) - 8).to_bytes(4, "little")
+        i = 12
+        while i + 8 <= len(b):
+            cid = bytes(b[i:i+4]); csz = int.from_bytes(b[i+4:i+8], "little")
+            if cid == b"data":
+                b[i+4:i+8] = (len(b) - (i + 8)).to_bytes(4, "little")
+                break
+            if csz == 0xFFFFFFFF:
+                break
+            i += 8 + csz + (csz & 1)
+        return bytes(b)
+    except Exception:
+        return audio
+
+def _tts_speech(name, blk, text, timeout=900, attempts=4):
+    """Goi API TTS cho 1 doan, retry khi engine dang khoi dong / 429 / loi mang."""
+    payload = {"model": blk.get("model"), "input": text,
+               "voice": blk.get("voice"),
+               "response_format": (blk.get("format") or "mp3")}
+    try:
+        payload["speed"] = float(blk.get("speed", 1))
+    except Exception:
+        pass
+    body = json.dumps(payload).encode("utf-8")
+    headers = {"Content-Type": "application/json",
+               "Authorization": "Bearer %s" % blk.get("api_key", "")}
+    last = None
+    for attempt in range(attempts):
+        try:
+            req = urllib.request.Request(blk.get("api_url"), data=body, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return _fix_wav_header(r.read())
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code == 429 or 500 <= e.code < 600:
+                time.sleep(2 + attempt * 2)
+                continue
+            raise
+        except Exception as e:
+            last = e
+            try:
+                if name in TTS_LOCAL_SERVICES:
+                    _svc_ensure_running(name)
+            except Exception:
+                pass
+            time.sleep(2 + attempt * 2)
+    if isinstance(last, urllib.error.HTTPError) and last.code == 429:
+        raise RuntimeError("Nha cung cap giong dang ban/gioi han (429) sau %d lan thu; thu lai sau it phut." % attempts)
+    raise last if last else RuntimeError("TTS loi khong ro")
 
 
 def lib_tts_block():
@@ -1199,6 +1724,153 @@ def ogg_duration_s(path):
 MP3_DIR = os.path.join(APP_DIR, "mp3")
 MP3_JOBS = {}
 MP3_LOCK = threading.Lock()
+AUDIO_EXPORT_EXTS = (".ogg", ".mp3")
+VOICE_OGG_FFMPEG_ARGS = [
+    "-vn", "-c:a", "libopus", "-b:a", "20k",
+    "-ac", "1", "-ar", "16000", "-application", "voip",
+]
+
+
+def _audio_ext(blk):
+    fmt = str((blk or {}).get("format") or "mp3").strip().lower().lstrip(".")
+    return fmt if re.match(r"^[a-z0-9]{2,5}$", fmt) else "mp3"
+
+# [GF MP3 AUTOCLEAN] File da nghe thu (inline=1) nhung khong tai se tu xoa
+# sau ~5 phut ke tu lan nghe thu cuoi. File da tai (khong inline) duoc mien.
+MP3_STATE_FILE = os.path.join(APP_DIR, "mp3_state.json")
+MP3_STATE = {}
+MP3_STATE_LOCK = threading.Lock()
+MP3_PREVIEW_TTL = 300  # giay
+
+
+def _mp3_state_load():
+    global MP3_STATE
+    try:
+        with open(MP3_STATE_FILE, "r", encoding="utf-8") as f:
+            MP3_STATE = json.load(f) or {}
+    except Exception:
+        MP3_STATE = {}
+
+
+def _mp3_state_save():
+    try:
+        tmp = MP3_STATE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(MP3_STATE, f)
+        os.replace(tmp, MP3_STATE_FILE)
+    except Exception:
+        pass
+
+
+def mp3_mark(name, preview=False, download=False):
+    now = time.time()
+    with MP3_STATE_LOCK:
+        st = MP3_STATE.get(name) or {}
+        changed = False
+        if preview and now - float(st.get("preview_at") or 0) > 10:
+            st["preview_at"] = now
+            changed = True
+        if download and not st.get("downloaded"):
+            st["downloaded"] = True
+            changed = True
+        if changed:
+            MP3_STATE[name] = st
+            _mp3_state_save()
+
+
+MP3_CACHE_DIR = os.path.join(MP3_DIR, ".mp3cache")
+
+
+def _mp3_ensure_mp3(name):
+    """Ban .mp3 cua mot file .ogg trong MP3_DIR. Quy uoc rieng cua
+    module Tao MP3: file TAI VE la .mp3, ban NGHE TRUC TIEP (inline)
+    van la .ogg. Transcode 1 lan bang ffmpeg trong container roi
+    cache vao .mp3cache; tra duong dan mp3 hoac None neu loi (caller
+    fallback ve file goc, khong lam hong luot tai)."""
+    if not name.endswith(".ogg"):
+        return None
+    src = os.path.join(MP3_DIR, name)
+    if not os.path.exists(src):
+        return None
+    dst = os.path.join(MP3_CACHE_DIR, name[:-4] + ".mp3")
+    try:
+        if os.path.exists(dst) and os.path.getmtime(dst) >= os.path.getmtime(src):
+            return dst
+        os.makedirs(MP3_CACHE_DIR, exist_ok=True)
+        stem = "/tmp/dlconv-" + hashlib.md5(name.encode("utf-8")).hexdigest()[:10]
+        rc, _, err = run_cmd(["docker", "cp", src,
+                              "%s:%s.ogg" % (CONTAINER, stem)], timeout=60)
+        if rc != 0:
+            raise RuntimeError(err or "docker cp vao loi")
+        rc, _, err = run_cmd(["docker", "exec", CONTAINER, "ffmpeg", "-y",
+                              "-v", "error", "-i", stem + ".ogg",
+                              "-codec:a", "libmp3lame", "-q:a", "4",
+                              "-ar", "32000", stem + ".mp3"], timeout=120)
+        if rc != 0:
+            raise RuntimeError(err or "ffmpeg loi")
+        rc, _, err = run_cmd(["docker", "cp", "%s:%s.mp3" % (CONTAINER, stem),
+                              dst], timeout=60)
+        if rc != 0:
+            raise RuntimeError(err or "docker cp ra loi")
+        run_cmd(["docker", "exec", CONTAINER, "rm", "-f",
+                 stem + ".ogg", stem + ".mp3"], timeout=30)
+        oplog("LIBRARY mp3 download-convert: %s -> mp3" % name)
+        return dst
+    except Exception as e:
+        oplog("LIBRARY mp3 download-convert loi %s: %s" % (name, e))
+        return None
+
+
+def _mp3_sweeper():
+    while True:
+        try:
+            time.sleep(30)
+            now = time.time()
+            with MP3_STATE_LOCK:
+                changed = False
+                for name in list(MP3_STATE.keys()):
+                    st = MP3_STATE.get(name) or {}
+                    fp = os.path.join(MP3_DIR, name)
+                    if not os.path.exists(fp):
+                        MP3_STATE.pop(name, None)
+                        changed = True
+                        continue
+                    pv = st.get("preview_at")
+                    if pv and not st.get("downloaded") \
+                            and now - float(pv) > MP3_PREVIEW_TTL:
+                        try:
+                            os.unlink(fp)
+                            tx = os.path.join(MP3_DIR, name[:-4] + ".txt")
+                            if os.path.exists(tx):
+                                os.unlink(tx)
+                            cmp3 = os.path.join(MP3_CACHE_DIR,
+                                                name[:-4] + ".mp3")
+                            if os.path.exists(cmp3):
+                                os.unlink(cmp3)
+                            oplog("LIBRARY mp3 autoclean: %s "
+                                  "(nghe thu, khong tai)" % name)
+                        except OSError:
+                            pass
+                        MP3_STATE.pop(name, None)
+                        changed = True
+                if changed:
+                    _mp3_state_save()
+            try:
+                with MP3_LOCK:
+                    _jobs = list(MP3_JOBS.items())
+                for _jid, _job in _jobs:
+                    if _job.get("state") == "done" and _job.get("finished_at") \
+                            and now - float(_job["finished_at"]) > 1800:
+                        _wd = os.path.join(MP3_DIR, ".work-" + _jid)
+                        if os.path.isdir(_wd):
+                            shutil.rmtree(_wd, ignore_errors=True)
+                        with MP3_LOCK:
+                            MP3_JOBS.pop(_jid, None)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
 
 
 def _mp3_run(job_id, title, content, provider="", voice="", speed=""):
@@ -1206,6 +1878,7 @@ def _mp3_run(job_id, title, content, provider="", voice="", speed=""):
         with MP3_LOCK:
             MP3_JOBS.setdefault(job_id, {}).update(kw)
     borrowed = ""
+    work = ""
     try:
         name, blk = lib_tts_block()
         if provider:
@@ -1232,21 +1905,13 @@ def _mp3_run(job_id, title, content, provider="", voice="", speed=""):
         os.makedirs(MP3_DIR, exist_ok=True)
         work = os.path.join(MP3_DIR, ".work-" + job_id)
         os.makedirs(work, exist_ok=True)
+        with open(os.path.join(work, "article.txt"), "w", encoding="utf-8") as f:
+            f.write(content)
+        in_ext = _audio_ext(blk)
         names = []
         for i, text in enumerate(chunks):
-            payload = {"model": blk.get("model"), "input": text,
-                       "voice": blk.get("voice"), "response_format": (blk.get("format") or "mp3")}
-            try:
-                payload["speed"] = float(blk.get("speed", 1))
-            except Exception:
-                pass
-            req = urllib.request.Request(
-                blk.get("api_url"), data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json",
-                         "Authorization": "Bearer %s" % blk.get("api_key", "")})
-            with urllib.request.urlopen(req, timeout=900) as r:
-                audio = r.read()
-            fn = "part-%03d.mp3" % i
+            audio = _tts_speech(name, blk, text)
+            fn = "part-%03d.%s" % (i, in_ext)
             with open(os.path.join(work, fn), "wb") as f:
                 f.write(audio)
             names.append(fn)
@@ -1254,7 +1919,7 @@ def _mp3_run(job_id, title, content, provider="", voice="", speed=""):
         slug = re.sub(r"[^a-zA-Z0-9]+", "-",
                       unicodedata.normalize("NFKD", title or "audio")
                       .encode("ascii", "ignore").decode("ascii")).strip("-").lower() or "audio"
-        out_name = "%s-%s.mp3" % (slug, time.strftime("%Y%m%d-%H%M%S"))
+        out_name = "%s-%s.ogg" % (slug, time.strftime("%Y%m%d-%H%M%S"))
         with open(os.path.join(work, "list.txt"), "w", encoding="utf-8") as f:
             f.write("".join("file '%s'\n" % n for n in names))
         rc, _, err = run_cmd(["docker", "exec", CONTAINER, "mkdir", "-p", "/tmp/mp3work"], timeout=60)
@@ -1267,21 +1932,30 @@ def _mp3_run(job_id, title, content, provider="", voice="", speed=""):
               "-f", "concat", "-safe", "0", "-i", "/tmp/mp3work/list.txt"]
         if sv:
             ff += ["-af", "atempo=%.3f" % sv]
-        ff += ["-c:a", "libmp3lame", "-b:a", "64k", "/tmp/mp3work/out.mp3"]
+        ff += VOICE_OGG_FFMPEG_ARGS + ["/tmp/mp3work/out.ogg"]
         rc, _, err = run_cmd(ff, timeout=600)
         if rc != 0:
             raise RuntimeError("ffmpeg: %s" % (err or "")[:200])
-        rc, _, err = run_cmd(["docker", "cp", "%s:/tmp/mp3work/out.mp3" % CONTAINER,
+        rc, _, err = run_cmd(["docker", "cp", "%s:/tmp/mp3work/out.ogg" % CONTAINER,
                               os.path.join(MP3_DIR, out_name)], timeout=120)
         if rc != 0:
             raise RuntimeError("docker cp out: %s" % (err or "")[:200])
+        try:
+            with open(os.path.join(MP3_DIR, out_name[:-4] + ".txt"), "w",
+                      encoding="utf-8") as f:
+                f.write(content)
+        except OSError:
+            pass
         run_cmd(["docker", "exec", CONTAINER, "rm", "-rf", "/tmp/mp3work"], timeout=60)
-        shutil.rmtree(work, ignore_errors=True)
-        upd(state="done", file=out_name)
-        oplog("LIBRARY mp3 done: %s (%d doan)" % (out_name, len(chunks)))
+        # [GF MP3 URL] Giu .work-<job> them 30 phut de app nghe song
+        # song cac part sau khi job xong; sweeper se don sau.
+        upd(state="done", file=out_name, finished_at=time.time())
+        oplog("LIBRARY ogg done: %s (%d doan)" % (out_name, len(chunks)))
         _tts_release_engine(borrowed)
     except Exception as e:
         _tts_release_engine(borrowed)
+        if work:
+            shutil.rmtree(work, ignore_errors=True)
         upd(state="error", error=str(e))
         oplog("LIBRARY mp3 error %s: %s" % (job_id, e))
 
@@ -1323,26 +1997,16 @@ def _render_run(item_id):
         rc, _, err = run_cmd(["docker", "exec", CONTAINER, "mkdir", "-p", crel_dir], timeout=60)
         if rc != 0:
             raise RuntimeError("mkdir cache: %s" % (err or "")[:200])
+        in_ext = _audio_ext(blk)
         upd(state="running", done=0, total=len(chunks), error="")
         for i, text in enumerate(chunks):
             ogg = os.path.join(d, "chunk-%03d.ogg" % i)
             if os.path.exists(ogg) and os.path.getsize(ogg) > 1024:
                 upd(done=i + 1)
                 continue
-            payload = {"model": blk.get("model"), "input": text,
-                       "voice": blk.get("voice"), "response_format": (blk.get("format") or "mp3")}
-            try:
-                payload["speed"] = float(blk.get("speed", 1))
-            except Exception:
-                pass
-            req = urllib.request.Request(
-                blk.get("api_url"), data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json",
-                         "Authorization": "Bearer %s" % blk.get("api_key", "")})
-            with urllib.request.urlopen(req, timeout=900) as r:
-                audio = r.read()
-            tmpn = "chunk-%03d.tmp.mp3" % i
-            tmp_local = "/tmp/panel-render-%s-%03d.mp3" % (item_id, i)
+            audio = _tts_speech(name, blk, text)
+            tmpn = "chunk-%03d.tmp.%s" % (i, in_ext)
+            tmp_local = "/tmp/panel-render-%s-%03d.%s" % (item_id, i, in_ext)
             with open(tmp_local, "wb") as f:
                 f.write(audio)
             rc, _, err = run_cmd(["docker", "cp", tmp_local, "%s:%s/%s" % (CONTAINER, crel_dir, tmpn)], timeout=60)
@@ -1350,8 +2014,8 @@ def _render_run(item_id):
                 raise RuntimeError("docker cp: %s" % (err or "")[:200])
             crel = "%s/%s" % (CONTAINER_DATA, rel)
             run_cmd(["docker", "exec", CONTAINER, "ffmpeg", "-nostdin", "-y", "-i",
-                     "%s/%s" % (crel, tmpn), "-vn", "-c:a", "libopus", "-b:a", "24k",
-                     "-ar", "16000", "-ac", "1", "%s/chunk-%03d.ogg" % (crel, i)], timeout=120)
+                     "%s/%s" % (crel, tmpn)] + VOICE_OGG_FFMPEG_ARGS +
+                    ["%s/chunk-%03d.ogg" % (crel, i)], timeout=120)
             if not (os.path.exists(ogg) and os.path.getsize(ogg) > 1024):
                 raise RuntimeError("nen opus loi o doan %d" % (i + 1))
             os.remove(tmp_local)
@@ -1378,7 +2042,7 @@ def start_render(item_id):
 LIB_JS = """
 <script>
 function showLibTab(n){
-  for(var i=0;i<4;i++){
+  for(var i=0;i<5;i++){
     document.getElementById('libtab'+i).style.display = (i===n)?'block':'none';
     document.getElementById('libbtn'+i).className = (i===n)?'on':'';
   }
@@ -1441,36 +2105,223 @@ function startMp3(btn){
     .then(function(r){ return r.json(); })
     .then(function(j){
       if(!j.ok){ st.textContent = 'Lỗi: '+(j.error||'?'); btn.disabled = false; return; }
-      pollMp3(btn, j.job);
+      pollMp3(btn, j.job, false);
     })
     .catch(function(e){ st.textContent = 'Lỗi: '+e; btn.disabled = false; });
 }
-function pollMp3(btn, job){
+function pollMp3(btn, job, isUrl){
   var st = document.getElementById('mp3status');
+  mp3LiveStart(job);
   fetch('/library/mp3/status?job='+encodeURIComponent(job)).then(function(r){ return r.json(); }).then(function(j){
-    if(j.state === 'running'){ st.textContent = 'Đang tạo... '+j.done+'/'+j.total+' đoạn'; setTimeout(function(){ pollMp3(btn, job); }, 1500); }
-    else if(j.state === 'done'){ st.innerHTML = '<span class="mp3done">Xong!<span class="fname">'+j.file+'</span><span class="acts"><button type="button" class="dlbtn blue" data-file="'+j.file+'" onclick="playMp3(this)">\u25b6 Nghe thử</button><a class="dlbtn" href="/library/mp3/file?name='+encodeURIComponent(j.file)+'">\u2b07 Tải về</a></span></span>'; btn.disabled = false; var pp = document.getElementById('mp3player'); if(pp){ pp.src = '/library/mp3/file?inline=1&name='+encodeURIComponent(j.file); pp.load(); } loadMp3List(); }
-    else { st.textContent = 'Lỗi: '+(j.error||j.state); btn.disabled = false; }
+    if(j.state === 'running'){ st.textContent = 'Đang tạo... '+j.done+'/'+j.total+' đoạn (có thể nghe ngay)'; setTimeout(function(){ pollMp3(btn, job, isUrl); }, 1500); }
+    else if(j.state === 'done'){ st.innerHTML = '<span class="mp3done">Xong!<span class="fname">'+mp3Esc(j.file)+'</span><span class="acts"><button type="button" class="dlbtn blue" data-file="'+mp3Esc(j.file)+'" onclick="playMp3(this)">\u25b6 Nghe thử</button><a class="dlbtn" href="/library/mp3/file?name='+encodeURIComponent(j.file)+'">\u2b07 Tải về</a></span></span>'; btn.disabled = false; mp3LiveFinish(job); loadMp3List(true); }
+    else { st.textContent = 'Lỗi: '+(j.error||j.state); btn.disabled = false; mp3LiveStop(); }
   }).catch(function(e){ st.textContent = 'Lỗi: '+e; btn.disabled = false; });
+}
+function mp3Form(fields){
+  fields = fields || {};
+  fields.title = document.getElementById('mp3title').value.trim();
+  fields.provider = document.getElementById('mp3provider').value;
+  fields.voice = document.getElementById('mp3voice').value;
+  fields.speed = document.getElementById('mp3speed').value;
+  return fields;
+}
+function mp3Enc(obj){
+  var out = [];
+  for(var k in obj){ out.push(encodeURIComponent(k)+'='+encodeURIComponent(obj[k]==null?'':obj[k])); }
+  return out.join('&');
+}
+function startMp3Url(btn){
+  var url = document.getElementById('mp3url').value.trim();
+  var st = document.getElementById('mp3status');
+  if(url.indexOf('http://') !== 0 && url.indexOf('https://') !== 0){ st.textContent = 'URL phải bắt đầu bằng http:// hoặc https://'; return; }
+  btn.disabled = true; st.textContent = 'Đang tải bài báo từ URL...';
+  var body = mp3Form({url:url});
+  fetch('/library/mp3/url', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:mp3Enc(body)})
+    .then(function(r){ return r.json(); })
+    .then(function(j){
+      if(!j.ok){ st.textContent = 'Lỗi: '+(j.error||'?'); btn.disabled = false; return; }
+      st.textContent = 'Đã tải: '+(j.title||'bài viết')+' ('+(j.chars||0)+' ký tự) — đang tạo...';
+      var t = document.getElementById('mp3title');
+      if(t && !t.value.trim() && j.title) t.value = j.title;
+      pollMp3(btn, j.job, true);
+    })
+    .catch(function(e){ st.textContent = 'Lỗi: '+e; btn.disabled = false; });
+}
+var MP3_LIVE = {job:'', idx:0, done:0, total:0, playing:false, timer:0, stopped:true, audio:null};
+function mp3LiveStart(job){
+  mp3LiveStop();
+  var a = document.getElementById('mp3player');
+  if(!a) return;
+  MP3_LIVE = {job:job, idx:0, done:0, total:0, playing:false, timer:0, stopped:false, audio:a};
+  a.style.display = 'block';
+  a.onended = function(){ MP3_LIVE.idx++; mp3LiveNext(); };
+  mp3LivePoll();
+}
+function mp3LiveStop(){
+  var L = MP3_LIVE;
+  L.stopped = true;
+  if(L.timer){ clearTimeout(L.timer); L.timer = 0; }
+  if(L.audio){ try{ L.audio.pause(); }catch(e){} }
+}
+function mp3LiveFinish(job){
+  if(MP3_LIVE.job === job) MP3_LIVE.finished = true;
+}
+function mp3LivePoll(){
+  var L = MP3_LIVE;
+  if(L.stopped || !L.job) return;
+  fetch('/library/mp3/parts?job='+encodeURIComponent(L.job)).then(function(r){ return r.json(); }).then(function(j){
+    if(L.stopped) return;
+    L.done = j.parts || 0; L.total = j.total || 0;
+    if(!L.playing) mp3LiveNext();
+    if(j.state === 'error'){ L.stopped = true; return; }
+    L.timer = setTimeout(mp3LivePoll, 1200);
+  }).catch(function(){ if(!L.stopped) L.timer = setTimeout(mp3LivePoll, 2000); });
+}
+function mp3LiveNext(){
+  var L = MP3_LIVE;
+  if(L.stopped) return;
+  if(L.idx < L.done){
+    L.playing = true;
+    var a = L.audio;
+    var src = '/library/mp3/part?job='+encodeURIComponent(L.job)+'&i='+L.idx;
+    if(a.getAttribute('src') !== src){ a.pause(); }
+    a.src = src; MP3_PLAYING = '';
+    var pr = a.play(); if(pr && pr.catch) pr.catch(function(){ L.playing = false; });
+    return;
+  }
+  L.playing = false;
+  if(L.total && L.done >= L.total && L.idx >= L.total){ L.stopped = true; }
+}
+var MP3_FILES = null, MP3_SEL = {}, MP3_FILTER = '', MP3_PLAYING = '', MP3_FTIMER = 0;
+function mp3Esc(s){
+  return String(s).replace(/[&<>"']/g, function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+  });
+}
+function mp3NoAccent(s){
+  s = String(s).toLowerCase();
+  try { s = s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d'); } catch(e){}
+  return s;
+}
+function mp3Visible(){
+  var q = mp3NoAccent(MP3_FILTER), out = [];
+  (MP3_FILES || []).forEach(function(f){
+    if(!q || mp3NoAccent(f.name).indexOf(q) >= 0) out.push(f);
+  });
+  return out;
+}
+function mp3MarkPlaying(name){
+  var rows = document.querySelectorAll('#mp3list .mp3row');
+  for(var i=0;i<rows.length;i++){ rows[i].classList.toggle('playing', rows[i].dataset.name === name); }
 }
 function playMp3(el){
   var name = el.dataset.name || el.dataset.file;
   var p = document.getElementById('mp3player');
+  if(!name || !p) return;
+  mp3LiveStop();
+  if(MP3_PLAYING === name && !p.paused){ p.pause(); MP3_PLAYING = ''; mp3MarkPlaying(''); return; }
+  MP3_PLAYING = name;
+  if(p.getAttribute('src') !== '/library/mp3/file?inline=1&name='+encodeURIComponent(name)){ p.pause(); }
   p.src = '/library/mp3/file?inline=1&name='+encodeURIComponent(name);
   p.style.display = 'block';
-  p.play();
+  mp3MarkPlaying(name);
+  var pr = p.play(); if(pr && pr.catch) pr.catch(function(){});
 }
-function loadMp3List(){
-  fetch('/library/mp3/list').then(function(r){ return r.json(); }).then(function(j){
-    var h = '';
-    if(j.files && j.files.length){
-      h = '<h3>Đã tạo</h3>';
-      j.files.forEach(function(f){
-        h += '<div class="audiorow"><span class="fname">'+f.name+' <span class="meta">('+f.size_kb+' KB)</span></span><span class="acts"><button type="button" class="dlbtn blue" data-name="'+f.name+'" onclick="playMp3(this)">\u25b6 Nghe</button><a class="dlbtn" href="/library/mp3/file?name='+encodeURIComponent(f.name)+'">\u2b07 Tải</a><button type="button" class="dlbtn del" data-name="'+f.name+'" onclick="delMp3(this)">Xoá</button></span></div>';
-      });
+function mp3Toggle(cb){
+  if(cb.checked) MP3_SEL[cb.dataset.name] = true; else delete MP3_SEL[cb.dataset.name];
+  mp3UpdateTools();
+}
+function mp3SelectAll(cb){
+  mp3Visible().forEach(function(f){
+    if(cb.checked) MP3_SEL[f.name] = true; else delete MP3_SEL[f.name];
+  });
+  mp3Render();
+}
+function mp3UpdateTools(){
+  var files = mp3Visible();
+  var sel = files.filter(function(f){ return MP3_SEL[f.name]; }).length;
+  var c = document.getElementById('mp3count');
+  if(c) c.textContent = sel ? (sel+' đã chọn') : (files.length+' file');
+  var d = document.getElementById('mp3delbtn');
+  if(d){ d.disabled = !sel; d.textContent = sel ? ('Xoá đã chọn ('+sel+')') : 'Xoá đã chọn'; }
+  var a = document.getElementById('mp3selall');
+  if(a){ a.checked = files.length > 0 && sel === files.length; a.indeterminate = sel > 0 && sel < files.length; }
+}
+function mp3Filter(v){
+  MP3_FILTER = v || '';
+  clearTimeout(MP3_FTIMER);
+  MP3_FTIMER = setTimeout(mp3Render, 120);
+}
+function mp3Render(){
+  var box = document.getElementById('mp3list');
+  if(!box) return;
+  var all = MP3_FILES || [], files = mp3Visible();
+  if(!all.length){ box.innerHTML = '<p class="small">Chưa có file audio nào.</p>'; mp3UpdateTools(); return; }
+  var h = '<h3>Đã tạo ('+all.length+')</h3>';
+  if(!files.length) h += '<p class="small">Không có file khớp bộ lọc.</p>';
+  files.forEach(function(f){
+    var ck = MP3_SEL[f.name] ? ' checked' : '';
+    var pl = (MP3_PLAYING === f.name) ? ' playing' : '';
+    var n = mp3Esc(f.name);
+    h += '<div class="mp3row'+pl+'" data-name="'+n+'">'
+       + '<input type="checkbox" class="chk" data-name="'+n+'"'+ck+' onchange="mp3Toggle(this)">'
+       + '<span class="fname">'+n+' <span class="meta">('+f.size_kb+' KB'+(f.created ? ' • '+mp3Esc(f.created) : '')+')</span></span>'
+       + '<span class="acts"><button type="button" class="dlbtn blue" data-name="'+n+'" onclick="playMp3(this)">\u25b6 Nghe</button>'
+       + '<a class="dlbtn" href="/library/mp3/file?name='+encodeURIComponent(f.name)+'">\u2b07 Tải</a>'
+       + '<button type="button" class="dlbtn del" data-name="'+n+'" onclick="delMp3(this)">Xoá</button></span></div>';
+  });
+  box.innerHTML = h;
+  var rows = box.querySelectorAll('.mp3row');
+  for(var i=0;i<rows.length;i++){
+    var nm = rows[i].dataset.name, ff = null;
+    for(var k=0;k<files.length;k++){ if(files[k].name === nm){ ff = files[k]; break; } }
+    if(ff && ff.has_article){
+      var acts = rows[i].querySelector('.acts');
+      if(acts && !acts.querySelector('.artlink')){
+        var al = document.createElement('a');
+        al.className = 'dlbtn artlink';
+        al.href = '/library/mp3/article?name='+encodeURIComponent(ff.name);
+        al.textContent = 'Bài viết';
+        var delBtn = acts.querySelector('.del');
+        acts.insertBefore(al, delBtn || null);
+      }
     }
-    document.getElementById('mp3list').innerHTML = h;
+  }
+  mp3UpdateTools();
+}
+function loadMp3List(force){
+  if(MP3_FILES && !force){ mp3Render(); return; }
+  fetch('/library/mp3/list', {cache:'no-store'}).then(function(r){ return r.json(); }).then(function(j){
+    MP3_FILES = (j.files || []);
+    var keep = {};
+    MP3_FILES.forEach(function(f){ if(MP3_SEL[f.name]) keep[f.name] = true; });
+    MP3_SEL = keep;
+    mp3Render();
   }).catch(function(e){});
+}
+function delMp3(btn){
+  var name = btn.dataset.name;
+  if(name && confirm('Xoá file này?\\n'+name)) mp3Delete([name]);
+}
+function mp3DeleteSelected(){
+  var names = mp3Visible().filter(function(f){ return MP3_SEL[f.name]; }).map(function(f){ return f.name; });
+  if(names.length && confirm('Xoá '+names.length+' file đã chọn?')) mp3Delete(names);
+}
+function mp3Delete(names){
+  fetch('/library/mp3/delete', {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body:'names='+encodeURIComponent(names.join('\\n'))})
+    .then(function(r){ return r.json(); }).then(function(j){
+      var gone = (j && j.removed) ? j.removed : names, del = {};
+      gone.forEach(function(n){ del[n] = true; delete MP3_SEL[n]; });
+      if(MP3_PLAYING && del[MP3_PLAYING]){
+        var p = document.getElementById('mp3player');
+        if(p){ p.pause(); p.removeAttribute('src'); p.style.display = 'none'; }
+        MP3_PLAYING = '';
+      }
+      MP3_FILES = (MP3_FILES || []).filter(function(f){ return !del[f.name]; });
+      mp3Render();
+    }).catch(function(e){ alert('Lỗi xoá: '+e); });
 }
 function armBtn(btn){
   if(btn.dataset.armed) return true;
@@ -1519,7 +2370,7 @@ def render_library():
     parts.append("<div class='libtabs'>"
                  "<button id='libbtn0' class='on' onclick='showLibTab(0)'>Danh sách</button>"
                  "<button id='libbtn1' onclick='showLibTab(1)'>Thêm truyện/thơ</button>"
-                 "<button id='libbtn2' onclick='showLibTab(2)'>Thêm URL</button><button id='libbtn3' onclick='showLibTab(3)'>Tạo MP3</button></div>")
+                 "<button id='libbtn2' onclick='showLibTab(2)'>Thêm URL</button><button id='libbtn3' onclick='showLibTab(3)'>Tạo Audio (.ogg)</button><button id='libbtn4' onclick='showLibTab(4)'>Nguồn online</button></div>")
     parts.append("<div id='libtab0'>")
     if items:
         parts.append("<h2>Đang có %d mẫu</h2>" % len(items))
@@ -1560,20 +2411,65 @@ def render_library():
         "<select name='type'>%s</select></p>"
         "<p><button type='submit'>Tải về và thêm</button></p></form></div>" % options)
     parts.append("<div id='libtab3' style='display:none'>"
-                 "<h2>Tạo file MP3 từ văn bản</h2>"
-                 "<p>Dán văn bản bất kỳ — hệ thống chuyển thành <b>một file MP3 duy nhất</b> "
+                 "<h2>Tạo file Audio (.ogg Opus 20k) từ văn bản</h2>"
+                 "<p>Dán văn bản bất kỳ — hệ thống chuyển thành <b>một file .ogg (libopus 20k, 16kHz mono, voip)</b> "
                  "bằng giọng đang chọn, chạy ngầm, xong sẽ hiện link tải.</p>"
                  "<p>Tiêu đề (tên file): <input type='text' id='mp3title' size='40' "
                  "placeholder='vd: Thong bao hop phu huynh'></p>"
+                 "<p>Hoặc tạo từ URL bài báo: <input type='url' id='mp3url' size='46' "
+                 "placeholder='https://...'> <button type='button' class='abtn' "
+                 "onclick='startMp3Url(this)'>🌐 Tạo Audio (.ogg) từ URL</button></p>"
+                 "<p class='small'>Bấm ▶ trên player để nghe ngay trong lúc đang tạo; "
+                 "bài viết tải riêng bằng nút ⬇ Bài viết khi xong.</p>"
                  "<p><textarea id='mp3text' class='bigtext' rows='10' style='width:98%' "
                  "placeholder='Dán văn bản cần đọc...'></textarea></p>"
                  "<p>Nhà cung cấp giọng: <select id='mp3provider' onchange='mp3FillVoices()'></select></p>"
                  "<p>Giọng đọc: <select id='mp3voice'></select></p>"
                  "<p>Tốc độ đọc: <select id='mp3speed'><option value=''>Mặc định theo Cài đặt</option><option value='0.75'>0.75× — chậm rãi</option><option value='0.85'>0.85×</option><option value='1'>1× — bình thường</option><option value='1.15'>1.15×</option><option value='1.3'>1.3×</option><option value='1.5'>1.5× — nhanh</option></select></p>"
-                 "<p><button type='button' class='abtn' onclick='startMp3(this)'>\U0001f399 Chuyển thành MP3</button> "
+                 "<p><button type='button' class='abtn' onclick='startMp3(this)'>\U0001f399 Chuyển thành .ogg (Opus 20k)</button> "
                  "<span id='mp3status'></span></p>"
                  "<audio id='mp3player' controls preload='none' style='display:none;width:100%;margin:6px 0'></audio>"
+                 "<div class='mp3tools'>"
+                 "<input type='search' id='mp3filter' placeholder='Lọc theo tên file...' oninput='mp3Filter(this.value)'>"
+                 "<label class='mp3all'><input type='checkbox' id='mp3selall' onchange='mp3SelectAll(this)'> Chọn tất cả</label>"
+                 "<button type='button' class='dlbtn del' id='mp3delbtn' disabled onclick='mp3DeleteSelected()'>Xoá đã chọn</button>"
+                 "<span class='mp3count' id='mp3count'></span></div>"
                  "<div id='mp3list'></div></div>")
+    srcs = src_load()
+    parts.append("<div id='libtab4' style='display:none'>"
+                 "<h2>Nguồn truyện online</h2>"
+                 "<p>Bot tự vào các nguồn này, lấy danh sách truyện theo danh mục, "
+                 "mở mục lục chương/hồi/tập và tải nội dung về đọc nguyên văn — "
+                 "không cần nhập tay từng bài. Thêm/xoá ở đây là bot thấy ngay.</p>")
+    if srcs:
+        parts.append("<h3>Đang có %d nguồn</h3>" % len(srcs))
+        for s in srcs:
+            sid = esc(s.get("id", ""))
+            parts.append(
+                "<div class='libcard'><b>%s</b> <span class='meta'>[%s]</span><br>"
+                "<a href='%s' target='_blank' rel='noopener'>%s</a>"
+                "%s"
+                "<div class='libactions'>"
+                "<form method='post' action='/library/source/delete' style='display:inline' "
+                "onsubmit=\"return armForm(this)\">"
+                "<input type='hidden' name='id' value='%s'>"
+                "<button class='abtn' type='submit'>Xoá</button></form></div></div>"
+                % (esc(s.get("name", "")), esc(SRC_KINDS.get(s.get("kind", "khac"), "Khác")),
+                   esc(s.get("url", "")), esc(s.get("url", "")),
+                   ("<br><span class='meta'>%s</span>" % esc(s.get("note", ""))) if s.get("note") else "",
+                   sid))
+    else:
+        parts.append("<p>Chưa có nguồn nào.</p>")
+    src_kind_options = "".join("<option value='%s'>%s</option>" % (k, v) for k, v in SRC_KINDS.items())
+    parts.append(
+        "<h3>Thêm nguồn mới</h3>"
+        "<form method='post' action='/library/source/add'>"
+        "<p>Tên nguồn / danh mục: <input type='text' name='name' size='40' required "
+        "placeholder='vd: Cổ tích – Thần thoại'></p>"
+        "<p>URL: <input type='text' name='url' size='60' required placeholder='https://...'> "
+        "Loại: <select name='kind'>%s</select></p>"
+        "<p>Ghi chú: <input type='text' name='note' size='60'></p>"
+        "<p><button type='submit'>Thêm nguồn</button></p></form></div>" % src_kind_options)
     _, cfg = read_config()
     provs = []
     for nm, b in (cfg.get("TTS", {}) or {}).items():
@@ -1599,11 +2495,16 @@ def page(title, body):
 def login_page(error=""):
     err = "<div class='err'>%s</div>" % esc(error) if error else ""
     body = (
-        "<h1>Panel quản trị Xiaozhi</h1>%s"
+        "<div class='ng-login-card'>"
+        "<div class='ng-hero'>"
+        "<div class='ng-orb' aria-hidden='true'></div>"
+        "<div class='ng-hero-meta'><h1>Nghé Audio Panel</h1>"
+        "<div class='ng-hero-sub'>Quản trị Xiaozhi · Đổi giọng tức thì không reset server</div></div>"
+        "</div>%s"
         "<div class='card'><form method='post' action='/login'>"
-        "<label>Mật khẩu</label><input type='password' name='password' autofocus>"
-        "<p><button class='btn' type='submit'>Đăng nhập</button></p>"
-        "</form></div>" % err
+        "<label>Mật khẩu quản trị</label><input type='password' name='password' autofocus>"
+        "<p style='margin-top:14px'><button class='btn' type='submit' style='width:100%%'>Đăng nhập</button></p>"
+        "</form></div></div>" % err
     )
     return page("Đăng nhập — Xiaozhi Panel", body)
 
@@ -1635,6 +2536,92 @@ def datalist_html(list_id, values):
     return "".join(out)
 
 
+VOICE_RATE = {}
+def _voice_rate_ok(ip, bucket, limit=20):
+    now = time.time(); key = (ip, bucket)
+    hits = [t for t in VOICE_RATE.get(key, []) if now - t < 60]
+    if len(hits) >= limit:
+        VOICE_RATE[key] = hits; return False
+    hits.append(now); VOICE_RATE[key] = hits; return True
+
+def _tts_speed(blk):
+    try:
+        if "speed" in blk: return float(blk.get("speed") or 1)
+        if "rate" in blk: return 1 + float(blk.get("rate") or 0) / 100.0
+    except Exception: pass
+    return 1.0
+
+def render_voice(data):
+    selected = data.get("selected_module", {}) or {}
+    cur_provider = selected.get("TTS", "")
+    providers = []
+    labels = {"VieNeuTTS": ("VieNeu", "Giọng Việt tự nhiên"), "GoogleTTS": ("Google Chirp3", "Giọng HD ổn định"), "VieNeuCloud": ("VieNeu Cloud", "Giọng cloud"), "VietVoiceTTS": ("VietVoice", "Giọng vùng miền"), "EdgeTTS": ("Edge", "Giọng Microsoft")}
+    for name, blk in (data.get("TTS", {}) or {}).items():
+        if not isinstance(blk, dict): continue
+        voices = list(TTS_VOICE_SUGGESTIONS.get(name, []))
+        cur_voice = str(blk.get("voice", ""))
+        if cur_voice and cur_voice not in voices: voices.insert(0, cur_voice)
+        providers.append({"name": name, "label": labels.get(name, (name, ""))[0], "desc": labels.get(name, (name, ""))[1], "voice": cur_voice, "voices": voices, "speed": _tts_speed(blk)})
+    cur = next((x for x in providers if x["name"] == cur_provider), providers[0] if providers else {"label":"", "voice":"", "speed":1})
+    cards = "".join(
+        "<label class='vs-provider'><input type='radio' name='provider' value='%s'%s><span><b>%s</b><small>%s</small></span></label>"
+        % (esc(x["name"]), " checked" if x["name"] == cur_provider else "", esc(x["label"]), esc(x["desc"])) for x in providers)
+    body = """
+<div class='vs-shell'>
+ <section class='vs-hero'><h1>Giọng nói Nghé</h1><p>Đổi giọng và tốc độ đọc ngay, không cần mật khẩu. Lưu xong áp dụng cho câu tiếp theo.</p>
+ <div class='vs-live'><i></i><span id='vsCurrent'>Đang dùng: %s · %s · %.2f×</span></div></section>
+ <div id='vsToast' class='vs-toast' role='status' aria-live='polite'></div>
+ <form id='vsForm'>
+  <section class='vs-card'><h2>1. Chọn máy giọng</h2><p class='vs-sub'>Chạm một thẻ để đổi nguồn giọng.</p><div class='vs-providers'>%s</div></section>
+  <section class='vs-card'><h2>2. Chọn giọng đọc</h2><p class='vs-sub'>Danh sách tự đổi theo máy giọng đã chọn.</p><label for='vsVoice'>Giọng</label><select id='vsVoice' name='voice'></select></section>
+  <section class='vs-card'><div class='vs-speed-head'><div><h2>3. Tốc độ đọc</h2><p class='vs-sub' style='margin:0'>Kéo thanh hoặc chạm mức có sẵn.</p></div><div class='vs-speed-val' id='vsSpeedVal'>1.00×</div></div>
+   <input class='vs-range' id='vsSpeed' name='speed' type='range' min='0.5' max='1.5' step='0.05' value='1' aria-label='Tốc độ đọc'>
+   <div class='vs-presets' id='vsPresets'></div></section>
+  <div class='vs-actions'><button type='button' class='vs-preview' id='vsPreview'>▶ Nghe thử</button><button type='submit' class='vs-save' id='vsSave'>Lưu &amp; áp dụng</button></div>
+ </form>
+ <div class='vs-admin'><span>Phần kỹ thuật, thư viện và API key vẫn khóa mật khẩu.</span><a href='/admin'>Quản trị →</a></div>
+</div>
+<script>
+const PROVIDERS=%s; let audioUrl='';
+const $=id=>document.getElementById(id);
+function provider(){return document.querySelector('input[name=provider]:checked').value}
+function info(){return PROVIDERS.find(x=>x.name===provider())}
+function toast(msg,ok){const t=$('vsToast');t.textContent=msg;t.className='vs-toast '+(ok?'ok':'err');t.scrollIntoView({behavior:'smooth',block:'nearest'})}
+function syncSpeed(){const v=parseFloat($('vsSpeed').value);$('vsSpeedVal').textContent=v.toFixed(2)+'×';document.querySelectorAll('#vsPresets button').forEach(b=>b.classList.toggle('on',Math.abs(parseFloat(b.dataset.v)-v)<.001))}
+function syncProvider(){const p=info();$('vsVoice').innerHTML=p.voices.map(v=>`<option ${v===p.voice?'selected':''}>${v}</option>`).join('');$('vsSpeed').value=p.speed;syncSpeed()}
+[0.75,0.85,1,1.15,1.3].forEach(v=>{const b=document.createElement('button');b.type='button';b.dataset.v=v;b.textContent=v.toFixed(2)+'×';b.onclick=()=>{$('vsSpeed').value=v;syncSpeed()};$('vsPresets').appendChild(b)});
+document.querySelectorAll('input[name=provider]').forEach(r=>r.addEventListener('change',syncProvider));
+$('vsSpeed').addEventListener('input',syncSpeed); syncProvider();
+function payload(){return new URLSearchParams({provider:provider(),voice:$('vsVoice').value,speed:$('vsSpeed').value})}
+$('vsPreview').onclick=async()=>{const b=$('vsPreview');b.disabled=true;b.textContent='Đang tạo giọng…';try{const r=await fetch('/voice/preview',{method:'POST',body:payload()});if(!r.ok)throw new Error((await r.json()).error||'Không nghe thử được');const blob=await r.blob();if(audioUrl)URL.revokeObjectURL(audioUrl);audioUrl=URL.createObjectURL(blob);await new Audio(audioUrl).play();toast('Đang nghe thử giọng '+$('vsVoice').value+' ở tốc độ '+parseFloat($('vsSpeed').value).toFixed(2)+'×. Chưa lưu.',true)}catch(e){toast(e.message,false)}finally{b.disabled=false;b.textContent='▶ Nghe thử'}};
+$('vsForm').onsubmit=async e=>{e.preventDefault();const b=$('vsSave');b.disabled=true;b.textContent='Đang lưu…';try{const r=await fetch('/voice/save',{method:'POST',body:payload()});const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||'Lưu thất bại');const p=info();p.voice=j.voice;p.speed=j.speed;$('vsCurrent').textContent='Đang dùng: '+p.label+' · '+j.voice+' · '+j.speed.toFixed(2)+'×';toast('Đã áp dụng: '+j.voice+' · '+j.speed.toFixed(2)+'×. Câu tiếp theo Nghé dùng giọng này.',true)}catch(err){toast(err.message,false)}finally{b.disabled=false;b.textContent='Lưu & áp dụng'}};
+</script>
+""" % (esc(cur["label"]), esc(cur["voice"]), float(cur["speed"]), cards, json.dumps(providers, ensure_ascii=False))
+    return page("Giọng nói Nghé", body)
+
+def apply_voice_save(form):
+    _, data = read_config()
+    provider = form.get("provider", "").strip()
+    voice = form.get("voice", "").strip()
+    blocks = data.get("TTS", {}) or {}
+    if provider not in blocks or not isinstance(blocks.get(provider), dict):
+        raise SaveError("Máy giọng không hợp lệ.")
+    allowed_voices = set(TTS_VOICE_SUGGESTIONS.get(provider, [])) | {str(blocks[provider].get("voice", ""))}
+    if voice not in allowed_voices:
+        raise SaveError("Giọng đọc không nằm trong danh sách cho phép.")
+    try: speed = float(form.get("speed", "1"))
+    except Exception: raise SaveError("Tốc độ đọc không hợp lệ.")
+    if speed < 0.5 or speed > 1.5: raise SaveError("Tốc độ đọc phải trong khoảng 0.5–1.5×.")
+    save_form = {"tts_provider": provider, "prompt_text": str(data.get("prompt", "") or "")}
+    for name, blk in blocks.items():
+        if not isinstance(blk, dict): continue
+        save_form["voice_sel_" + name] = voice if name == provider else str(blk.get("voice", ""))
+        save_form["language_" + name] = str(blk.get("language") or DEFAULT_TTS_LANGUAGE)
+        if name == provider: save_form["speed_" + name] = "%g" % speed
+    apply_save(save_form)
+    return provider, voice, speed
+
+
 def render_main(data, banner=""):
     selected = data.get("selected_module", {})
     st = container_status()
@@ -1658,12 +2645,29 @@ def render_main(data, banner=""):
     active_search = detect_search_preset(ws_blk)
 
     parts = []
-    parts.append("<h1>Panel quản trị Xiaozhi <span class='small'>(%s)</span></h1>" % esc(CONFIG_PATH))
+    parts.append(
+        "<div class='ng-hero'>"
+        "<div class='ng-orb' aria-hidden='true'></div>"
+        "<div class='ng-hero-meta'>"
+        "<h1>Nghé Audio Panel</h1>"
+        "<div class='ng-hero-sub'>Cấu hình nhanh · %s</div>"
+        "</div>"
+        "<span class='ng-live-pill'><span class='ng-eq' aria-hidden='true'><span></span><span></span><span></span><span></span></span>Hot-Reload 0s</span>"
+        "</div>" % esc(CONFIG_PATH)
+    )
     if DRY_RUN:
         parts.append("<div class='warn'><b>DRY-RUN</b>: panel đang chạy trên bản copy cấu hình — lưu sẽ không restart container thật.</div>")
     if banner:
         parts.append(banner)
-    parts.append("<p class='small'><a href='/library'>Thư viện mẫu</a> · <a href='/logs'>Xem log container</a> · <a href='/logout'>Đăng xuất</a></p>")
+    parts.append(
+        "<nav class='ng-nav'>"
+        "<a href='/' >Giọng nói</a><a href='/admin' class='act'>Cấu hình</a>"
+        "<a href='/library'>Thư viện &amp; Tạo Audio</a>"
+        "<a href='/logs'>Xem log</a>"
+        "<a href='/NghePanel.apk'>Tải NghePanel APK</a>"
+        "<a href='/logout'>Đăng xuất</a>"
+        "</nav>"
+    )
 
     # ---- Dai trang thai dang dung (ASR / LLM / TTS)
     active_preset = detect_asr_preset(asr_blk)
@@ -1722,7 +2726,7 @@ def render_main(data, banner=""):
     parts.append("<span class='preset-traits'>Tự nhập model, base_url và API key ở phần dưới</span>")
     parts.append("</label>")
     parts.append("</div>")
-    parts.append("<div class='custom-asr-fields subbox'>")
+    parts.append("<div class='custom-asr-fields subbox%s' id='asrCustomBox'>" % ("" if active_preset == "custom" else " is-hidden"))
     parts.append("<p class='small'><b>Phần tùy chỉnh</b> — chỉ áp dụng khi chọn preset Tùy chỉnh ở trên.</p>")
     parts.append("<label>Model nhận dạng giọng nói</label>")
     parts.append(select_html("asr_model", ASR_MODEL_OPTIONS, str(asr_model)))
@@ -1743,37 +2747,66 @@ def render_main(data, banner=""):
                      "Model hiện tại: <b>%s</b> · base_url: %s</div>"
                      % (esc(llm_blk.get("type", "?")), esc(llm_model), esc(llm_base)))
     else:
-        parts.append("<label>Model</label>")
-        parts.append(select_html("llm_model", LLM_MODEL_OPTIONS, str(llm_model)))
-        parts.append("<label>hoặc nhập model khác</label><input type='text' name='llm_model_custom' placeholder='để trống = dùng lựa chọn ở trên'>")
-        parts.append("<label>base_url (route)</label>")
+        active_llm_preset = detect_llm_preset(llm_blk)
+        llm_vault = load_llm_vault()
+        parts.append("<label>Preset LLM — đang dùng: <b>%s</b></label>" % esc(LLM_PRESETS[active_llm_preset]["label"] if active_llm_preset in LLM_PRESETS else "tuỳ chỉnh"))
+        parts.append(select_html("llm_preset", [(pid, LLM_PRESETS[pid]["label"]) for pid in ("gemini-pro", "gemini", "openai-luna")], active_llm_preset if active_llm_preset in LLM_PRESETS else "gemini"))
+        parts.append("<p class='small'>Nhập key vào ô nào cũng được: hệ tự nhận diện loại key (Gemini cá nhân / 9Router / OpenAI) và tự đặt đúng preset/model/route, key từng nhà lưu riêng trong vault. Để trống = giữ nguyên key đã lưu.</p>")
+        parts.append("<label>Gemini cá nhân API key riêng <span class='badge'>%s</span></label>" % ("đã có key" if llm_vault.get("gemini-pro") or active_llm_preset == "gemini-pro" else "chưa có key"))
+        parts.append("<input type='password' name='llm_gemini_pro_apikey' placeholder='key AI Studio AQ.…/AIza…; để trống = dùng key đã lưu' autocomplete='new-password'>")
+        parts.append("<label>OpenAI API key riêng <span class='badge'>%s</span></label>" % ("đã có key" if llm_vault.get("openai-luna") or active_llm_preset == "openai-luna" else "chưa có key"))
+        parts.append("<input type='password' name='llm_openai_apikey' placeholder='chỉ nhập khi chọn OpenAI GPT-6 Luna; để trống = dùng key đã lưu' autocomplete='new-password'>")
+        parts.append("<label>Model LLM</label>")
+        parts.append(select_html("llm_model", [LLM_GEMINI_DIRECT_MODEL] + LLM_MODEL_OPTIONS + [LLM_OPENAI_MODEL], str(llm_model)))
+        parts.append("<label>Route / Gateway</label>")
         parts.append(select_html("llm_base_url", LLM_BASE_OPTIONS, str(llm_base)))
+        parts.append("<details class='ng-details'><summary>Tuỳ chỉnh nâng cao (model khác / URL khác / đổi API key Gemini)</summary>")
+        parts.append("<label>hoặc nhập model khác</label><input type='text' name='llm_model_custom' placeholder='để trống = dùng lựa chọn ở trên'>")
         parts.append("<label>hoặc nhập base_url khác</label><input type='text' name='llm_base_url_custom' placeholder='để trống = dùng lựa chọn ở trên'>")
-        parts.append("<label>Thay API key mới cho LLM <span class='badge'>%s</span></label>"
-                     % ("đã có key" if llm_blk.get("api_key") else "chưa có key"))
-        parts.append("<input type='password' name='llm_apikey' placeholder='để trống = giữ nguyên key cũ' autocomplete='new-password'>")
+        parts.append("<label>API key 9Router riêng <span class='badge'>%s</span></label>"
+                     % ("đã có key" if llm_vault.get("gemini") or active_llm_preset == "gemini" else "chưa có key"))
+        parts.append("<input type='password' name='llm_apikey' placeholder='key 9Router sk-… ngắn; để trống = giữ nguyên key đã lưu' autocomplete='new-password'>")
+        parts.append("</details>")
     parts.append("</div>")
 
     parts.append("<div class='card'><h2>🔊 Giọng nói (TTS)</h2>")
-    parts.append("<p class='small'>Chọn provider đang dùng và giọng đọc. <b>Cảnh báo:</b> trường <b>language</b> "
-                 "quyết định ngôn ngữ bot trả lời — để trống là bot bị ép trả lời tiếng Trung, panel sẽ chặn không cho lưu.</p>")
-    for name, blk in (data.get("TTS", {}) or {}).items():
-        if not isinstance(blk, dict):
-            continue
+    parts.append("<p class='small'>Chọn provider &amp; giọng đọc rồi bấm Lưu — thay đổi có hiệu lực ngay ở câu tiếp theo <b>không cần restart server</b>.</p>")
+    tts_items = [(n, b) for n, b in (data.get("TTS", {}) or {}).items() if isinstance(b, dict)]
+    parts.append("<div class='ng-tts-pills' id='ttsPills'>")
+    for name, blk in tts_items:
         checked = " checked" if name == tts_name else ""
-        parts.append("<fieldset><legend><label style='display:inline'><input type='radio' name='tts_provider' value='%s'%s> %s (type: %s)</label></legend>"
-                     % (esc(name), checked, esc(name), esc(blk.get("type", ""))))
+        act_cls = " is-active" if name == tts_name else ""
+        parts.append(
+            "<label class='ng-tts-pill%s' data-tts='%s'>"
+            "<input type='radio' name='tts_provider' value='%s'%s onchange='ngPickTts(this.value)'>"
+            "<span>%s</span>%s</label>"
+            % (
+                act_cls,
+                esc(name),
+                esc(name),
+                checked,
+                esc(name),
+                "<span class='pbadge on'>Đang dùng</span>" if name == tts_name else "",
+            )
+        )
+    parts.append("</div>")
+    for name, blk in tts_items:
+        is_act = (name == tts_name)
         sugg = TTS_VOICE_SUGGESTIONS.get(name, [])
+        parts.append("<div class='tts-box%s' data-tts-panel='%s'>" % (" is-active" if is_act else " is-hidden", esc(name)))
+        parts.append("<p class='small' style='margin:0 0 8px'>Provider: <b>%s</b> · type: %s · format: %s · model: %s</p>"
+                     % (esc(name), esc(blk.get("type", "")), esc(blk.get("format", "—")), esc(blk.get("model", "—"))))
         parts.append("<label>Giọng đọc — chọn từ danh sách</label>")
         parts.append(select_html("voice_sel_" + name, sugg, str(blk.get("voice", ""))))
-        parts.append("<label>hoặc nhập giọng khác</label><input type='text' name='voice_%s' placeholder='để trống = dùng giọng đã chọn ở trên'>" % esc(name))
+        parts.append("<label>hoặc nhập tên giọng khác</label><input type='text' name='voice_%s' placeholder='để trống = dùng giọng đã chọn ở trên'>" % esc(name))
+        parts.append("<label>Tốc độ đọc (0.5–1.5×)</label><input type='number' name='speed_%s' min='0.5' max='1.5' step='0.05' value='%.2f'>" % (esc(name), _tts_speed(blk)))
+        parts.append("<details class='ng-details'><summary>Tuỳ chọn nâng cao (language bắt buộc / đổi API key)</summary>")
         parts.append("<label>language (bắt buộc, mặc định: Tiếng Việt)</label>")
         parts.append("<input type='text' name='language_%s' value='%s'>" % (esc(name), esc(blk.get("language", DEFAULT_TTS_LANGUAGE))))
-        parts.append("<p class='small'>format: %s · model: %s</p>" % (esc(blk.get("format", "—")), esc(blk.get("model", "—"))))
         parts.append("<label>Thay API key mới <span class='badge'>%s</span></label>"
                      % ("đã có key" if blk.get("api_key") else "không dùng key / chưa có"))
         parts.append("<input type='password' name='apikey_%s' placeholder='để trống = giữ nguyên' autocomplete='new-password'>" % esc(name))
-        parts.append("</fieldset>")
+        parts.append("</details></div>")
     parts.append("</div>")
 
     parts.append("<div class='card'><h2>🔎 Tìm kiếm web</h2>")
@@ -1790,17 +2823,23 @@ def render_main(data, banner=""):
         parts.append("</label>")
     parts.append("</div></div>")
 
-    parts.append("<div class='card'><h2>⚙️ Khác</h2>")
+    parts.append("<div class='card'><h2>⚙️ Khác &amp; Persona</h2>")
     parts.append("<label>VAD — min_silence_duration_ms (300–1000)</label>")
     parts.append("<input type='number' name='vad_min_silence' min='300' max='1000' value='%s'>" % esc(vad_blk.get("min_silence_duration_ms", 500)))
-    parts.append("<label>Prompt persona (Nghé)</label>")
-    parts.append("<textarea name='prompt_text' class='promptbox' rows='14'>%s</textarea>" % esc(data.get("prompt", "")))
-    parts.append("<p class='savebar'><button class='btn' type='submit'>Lưu &amp; Áp dụng (tự backup + restart + kiểm tra)</button></p>")
+    parts.append("<details class='ng-details'><summary>Chỉnh sửa Prompt persona (Nghé)</summary>")
+    parts.append("<textarea name='prompt_text' class='promptbox' rows='12'>%s</textarea>" % esc(data.get("prompt", "")))
+    parts.append("</details>")
+    parts.append(
+        "<div class='savebar'>"
+        "<button class='btn' type='submit'>⚡ Lưu &amp; Áp dụng ngay (không reset server)</button>"
+        "<button class='btn sec' type='submit' name='force_restart' value='1' title='Chỉ dùng khi muốn khởi động lại hẳn container'>🔄 Lưu &amp; Restart</button>"
+        "</div>"
+    )
     parts.append("</div>")
     parts.append("</form>")
 
-    # ---- Khoi phuc backup
-    parts.append("<div class='card'><h2>💾 Khôi phục backup</h2>")
+    # ---- Khoi phuc backup + Restart thu cong
+    parts.append("<div class='card'><h2>💾 Backup &amp; Điều khiển server</h2>")
     if backups:
         parts.append("<form method='post' action='/restore'><label>Chọn bản backup (.bak-*)</label><select name='backup_name'>")
         for b in backups:
@@ -1809,15 +2848,35 @@ def render_main(data, banner=""):
         parts.append("<p class='small'>Trước khi khôi phục, panel tự backup trạng thái hiện tại (tag pre-restore) để còn đường quay lại.</p>")
     else:
         parts.append("<p class='small'>Chưa có bản backup nào.</p>")
+    parts.append("<form method='post' action='/restart' style='margin-top:12px'><button class='btn sec' type='submit'>🔄 Khởi động lại container ngay</button></form>")
     parts.append("</div>")
+    parts.append(
+        "<script>"
+        "function ngPickTts(n){"
+        "document.querySelectorAll('[data-tts-panel]').forEach(function(el){"
+        "var on=(el.getAttribute('data-tts-panel')===n);"
+        "el.classList.toggle('is-hidden',!on);el.classList.toggle('is-active',on);"
+        "});"
+        "document.querySelectorAll('#ttsPills .ng-tts-pill').forEach(function(el){"
+        "el.classList.toggle('is-active',el.getAttribute('data-tts')===n);"
+        "});"
+        "}"
+        "document.querySelectorAll('input[name=asr_preset]').forEach(function(r){"
+        "r.addEventListener('change',function(){"
+        "var box=document.getElementById('asrCustomBox');"
+        "if(box){box.classList.toggle('is-hidden',this.value!=='custom');}"
+        "});"
+        "});"
+        "</script>"
+    )
 
     return page("Panel quản trị Xiaozhi", "".join(parts))
 
 
 def result_page(title, ok, lines, extra_html=""):
     cls = "ok" if ok else "err"
-    body = "<h1>%s</h1><div class='%s'>%s</div>%s<p><a href='/'>← Về trang chính</a></p>" % (
-        esc(title), cls, "<br>".join(esc(x) for x in lines), extra_html)
+    body = "<h1>%s</h1><div class='%s' data-panel-result='%s'><ul>%s</ul></div>%s<p><a href='/'>← Về trang chính</a></p>" % (
+        esc(title), cls, "ok" if ok else "error", "".join("<li>%s</li>" % esc(redact_secret_text(x)) for x in lines), extra_html)
     return page(title, body)
 
 
@@ -1876,7 +2935,10 @@ class Handler(BaseHTTPRequestHandler):
             status = 206
         length = end - start + 1
         self.send_response(status)
-        self.send_header("Content-Type", "audio/ogg" if ext == "ogg" else "audio/mpeg")
+        ctype = {"ogg": "audio/ogg", "wav": "audio/wav", "mp3": "audio/mpeg"}.get(
+            ext, "application/octet-stream"
+        )
+        self.send_header("Content-Type", ctype)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(length))
         if status == 206:
@@ -1906,6 +2968,28 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/login":
             self.send_html(login_page())
             return
+        if path in ("/NghePanel.apk", "/download/apk"):
+            apk = os.path.join(APP_DIR, "NghePanel.apk")
+            if not os.path.isfile(apk):
+                self.send_html("APK not found", status=404)
+                return
+            with open(apk, "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.android.package-archive")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Disposition",
+                             "attachment; filename=NghePanel.apk")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if path in ("/", "/voice"):
+            try:
+                _, data = read_config()
+                self.send_html(render_voice(data))
+            except Exception as e:
+                self.send_html(result_page("Lỗi đọc cấu hình", False, [str(e)]), status=500)
+            return
         if not self.session_ok():
             self.redirect("/login")
             return
@@ -1918,7 +3002,7 @@ class Handler(BaseHTTPRequestHandler):
                     _save_sessions()
             self.redirect("/login", {"Set-Cookie": "panel_session=; Path=/; Max-Age=0"})
             return
-        if path == "/":
+        if path == "/admin":
             try:
                 _, data = read_config()
                 self.send_html(render_main(data))
@@ -1977,13 +3061,75 @@ class Handler(BaseHTTPRequestHandler):
                 job = dict(MP3_JOBS.get(qs.get("job", [""])[0], {}))
             self.send_json(job if job else {"state": "unknown"})
             return
+        if path == "/library/mp3/parts":
+            qs = parse_qs(urlparse(self.path).query)
+            with MP3_LOCK:
+                job = dict(MP3_JOBS.get(qs.get("job", [""])[0], {}))
+            if not job:
+                self.send_json({"state": "unknown", "done": 0, "total": 0, "parts": 0})
+                return
+            job["parts"] = job.get("done", 0)
+            self.send_json(job)
+            return
+        if path == "/library/mp3/part":
+            qs = parse_qs(urlparse(self.path).query)
+            jid = qs.get("job", [""])[0]
+            try:
+                idx = int(qs.get("i", ["0"])[0])
+            except Exception:
+                idx = -1
+            with MP3_LOCK:
+                job = dict(MP3_JOBS.get(jid, {}))
+            if idx < 0 or not job or idx >= int(job.get("done", 0)):
+                self.send_json({"error": "part not ready"}, status=404)
+                return
+            work_dir = os.path.join(MP3_DIR, ".work-" + os.path.basename(jid))
+            for ext in ("ogg", "wav", "mp3"):
+                fp = os.path.join(work_dir, "part-%03d.%s" % (idx, ext))
+                if os.path.exists(fp):
+                    self.send_audio_file(fp, ext, False, 0)
+                    return
+            self.send_json({"error": "part not ready"}, status=404)
+            return
+        if path == "/library/mp3/article":
+            qs = parse_qs(urlparse(self.path).query)
+            name = os.path.basename(qs.get("name", [""])[0])
+            jid = os.path.basename(qs.get("job", [""])[0])
+            fp = ""
+            fn = ""
+            if name.endswith(AUDIO_EXPORT_EXTS):
+                fn = name[:-4] + ".txt"
+                fp = os.path.join(MP3_DIR, fn)
+            if not fp or not os.path.isfile(fp):
+                fp = os.path.join(MP3_DIR, ".work-" + jid, "article.txt")
+                fn = (name[:-4] + ".txt") if name.endswith(AUDIO_EXPORT_EXTS) else "article.txt"
+            if not os.path.isfile(fp):
+                self.send_json({"error": "not found"}, status=404)
+                return
+            with open(fp, "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Disposition",
+                             "attachment; filename=\"%s\"" % fn)
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path == "/library/mp3/list":
             files = []
             try:
                 for fn in sorted(os.listdir(MP3_DIR), reverse=True):
-                    if fn.endswith(".mp3"):
+                    if fn.endswith(AUDIO_EXPORT_EXTS):
                         fp = os.path.join(MP3_DIR, fn)
-                        files.append({"name": fn, "size_kb": round(os.path.getsize(fp) / 1024)})
+                        files.append({"name": fn,
+                                      "size_kb": round(os.path.getsize(fp) / 1024),
+                                      "created": time.strftime(
+                                          "%H:%M %d/%m/%Y",
+                                          time.gmtime(os.path.getmtime(fp)
+                                                      + 7 * 3600)),
+                                      "has_article": os.path.isfile(
+                                          os.path.join(MP3_DIR, fn[:-4] + ".txt"))})
             except Exception:
                 pass
             self.send_json({"files": files})
@@ -1992,18 +3138,30 @@ class Handler(BaseHTTPRequestHandler):
             qs = parse_qs(urlparse(self.path).query)
             name = os.path.basename(qs.get("name", [""])[0])
             fp = os.path.join(MP3_DIR, name)
-            if not name.endswith(".mp3") or not os.path.exists(fp):
+            if not name.endswith(AUDIO_EXPORT_EXTS) or not os.path.exists(fp):
                 self.send_json({"error": "not found"}, status=404)
                 return
+            ext = "ogg" if name.endswith(".ogg") else "mp3"
             if qs.get("inline", [""])[0] == "1":
-                self.send_audio_file(fp, "mp3", False, 0)
+                mp3_mark(name, preview=True)
+                self.send_audio_file(fp, ext, False, 0)
                 return
-            with open(fp, "rb") as f:
+            mp3_mark(name, download=True)
+            serve_fp, serve_name = fp, name
+            serve_type = "audio/ogg" if ext == "ogg" else "audio/mpeg"
+            if ext == "ogg":
+                # Rieng module Tao MP3: file TAI VE la .mp3 (ban nghe
+                # truc tiep inline=1 van la .ogg nhu cu)
+                mp3_path = _mp3_ensure_mp3(name)
+                if mp3_path:
+                    serve_fp, serve_name = mp3_path, name[:-4] + ".mp3"
+                    serve_type = "audio/mpeg"
+            with open(serve_fp, "rb") as f:
                 data = f.read()
             self.send_response(200)
-            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Type", serve_type)
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Content-Disposition", "attachment; filename=\"%s\"" % name)
+            self.send_header("Content-Disposition", "attachment; filename=\"%s\"" % serve_name)
             self.end_headers()
             try:
                 self.wfile.write(data)
@@ -2029,6 +3187,75 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if path == "/diag":
+            qs = parse_qs(urlparse(self.path).query)
+            if qs.get("k", [""])[0] != DIAG_KEY:
+                self.send_json({"ok": False, "error": "bad key"}, status=403)
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+            except Exception:
+                length = 0
+            raw = ""
+            if length > 0:
+                raw = self.rfile.read(min(length, 65536)).decode("utf-8", "replace")
+            try:
+                stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+                with open(DIAG_LOG, "a", encoding="utf-8") as f:
+                    for line in raw.splitlines()[:50]:
+                        f.write("%s %s %s\n" % (stamp, self.client_address[0], line[:500]))
+                try:
+                    if os.path.getsize(DIAG_LOG) > DIAG_MAX_BYTES:
+                        with open(DIAG_LOG, "r", encoding="utf-8") as f:
+                            tail = f.read()[-DIAG_MAX_BYTES // 2:]
+                        with open(DIAG_LOG, "w", encoding="utf-8") as f:
+                            f.write(tail)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+            self.send_json({"ok": True})
+            return
+        if path in ("/voice/save", "/voice/preview"):
+            if not _voice_rate_ok(self.client_address[0], path, 20 if path.endswith("save") else 10):
+                self.send_json({"ok": False, "error": "Thao tác quá nhanh, chờ một phút rồi thử lại."}, status=429)
+                return
+            form = self.read_form()
+            try:
+                if path == "/voice/save":
+                    with SAVE_LOCK:
+                        provider, voice, speed = apply_voice_save(form)
+                    oplog("VOICE public save provider=%s voice=%s speed=%.2f ip=%s" % (provider, voice, speed, self.client_address[0]))
+                    self.send_json({"ok": True, "provider": provider, "voice": voice, "speed": speed})
+                    return
+                _, data = read_config()
+                provider = form.get("provider", "").strip(); voice = form.get("voice", "").strip()
+                blk0 = (data.get("TTS", {}) or {}).get(provider)
+                if not isinstance(blk0, dict) or voice not in (set(TTS_VOICE_SUGGESTIONS.get(provider, [])) | {str(blk0.get("voice", ""))}):
+                    raise SaveError("Giọng đọc không hợp lệ.")
+                if blk0.get("type") != "openai" or not blk0.get("api_url"):
+                    raise SaveError("Máy giọng này chưa hỗ trợ nghe thử tại đây; vẫn lưu và áp dụng được.")
+                speed = float(form.get("speed", "1"))
+                if speed < 0.5 or speed > 1.5: raise SaveError("Tốc độ phải trong khoảng 0.5–1.5×.")
+                blk = dict(blk0); blk["voice"] = voice; blk["speed"] = speed
+                borrowed = _tts_borrow_engine(provider)
+                try:
+                    audio = _tts_speech(provider, blk, "Xin chào, em là Nghé. Đây là giọng đọc và tốc độ anh vừa chọn.", timeout=120, attempts=2)
+                finally:
+                    _tts_release_engine(borrowed)
+                oplog("VOICE preview ok provider=%s voice=%s bytes=%d" % (provider, voice, len(audio)))
+                ext = str(blk.get("format") or "mp3").lower()
+                self.send_response(200)
+                self.send_header("Content-Type", {"mp3":"audio/mpeg","wav":"audio/wav","ogg":"audio/ogg"}.get(ext, "application/octet-stream"))
+                self.send_header("Content-Length", str(len(audio)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers(); self.wfile.write(audio)
+            except SaveError as e:
+                self.send_json({"ok": False, "error": str(e)}, status=400)
+            except Exception as e:
+                oplog("VOICE public error path=%s err=%s" % (path, str(e)[:200]))
+                self.send_json({"ok": False, "error": "Chưa xử lý được: %s" % str(e)[:180]}, status=500)
+            return
         if path == "/login":
             form = self.read_form()
             if check_password(form.get("password", "")):
@@ -2036,7 +3263,7 @@ class Handler(BaseHTTPRequestHandler):
                 SESSIONS[token] = time.time() + 12 * 3600
                 _save_sessions()
                 oplog("LOGIN ok")
-                self.redirect("/", {"Set-Cookie": "panel_session=%s; Path=/; HttpOnly; SameSite=Lax" % token})
+                self.redirect("/admin", {"Set-Cookie": "panel_session=%s; Path=/; HttpOnly; SameSite=Lax" % token})
             else:
                 oplog("LOGIN fail")
                 time.sleep(0.5)
@@ -2047,31 +3274,63 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/save":
             form = self.read_form()
+            wants_json = form.get("api", "") == "1" or "application/json" in self.headers.get("Accept", "")
             with SAVE_LOCK:
                 try:
                     current_ns = os.stat(CONFIG_PATH).st_mtime_ns
                     if str(current_ns) != str(form.get("cfg_mtime", "")):
-                        self.send_html(result_page(
-                            "Cấu hình đã bị sửa bên ngoài", False,
-                            ["File cấu hình đã thay đổi kể từ lúc bạn tải trang (có tiến trình khác vừa sửa).",
-                             "Hãy tải lại trang chính để lấy giá trị mới nhất rồi mới lưu, tránh ghi đè mất thay đổi."]))
+                        msg = "Cấu hình đã bị sửa bên ngoài kể từ lúc tải trang. Hãy tải lại trang chính để lấy giá trị mới nhất rồi mới lưu."
+                        oplog("SAVE FAIL conflict: " + msg)
+                        if wants_json:
+                            self.send_json({"ok": False, "error": msg}, status=409)
+                        else:
+                            self.send_html(result_page("Cấu hình đã bị sửa bên ngoài", False, [msg]), status=409)
                         return
                     ok, notes, changed, backup_path = apply_save(form)
                     lines = ["Đã lưu và áp dụng xong."]
                     if changed:
                         lines.append("Các trường đã đổi: " + "; ".join(changed))
                     else:
-                        lines.append("Không có trường nào thay đổi so với cấu hình hiện tại (vẫn backup + restart để áp dụng sạch).")
+                        lines.append("Không có trường nào thay đổi so với cấu hình hiện tại.")
                     lines.append("Backup trước khi lưu: " + os.path.basename(backup_path))
                     lines += notes
-                    try:
-                        tail = container_logs(40)
-                    except Exception:
-                        tail = ""
-                    extra = "<h2>Log khởi động gần nhất</h2><pre>%s</pre>" % esc(tail)
-                    self.send_html(result_page("Lưu & Áp dụng", True, lines, extra))
+                    if wants_json:
+                        self.send_json({"ok": True, "lines": lines, "changed": changed, "backup": os.path.basename(backup_path)})
+                    else:
+                        try:
+                            tail = container_logs(40)
+                        except Exception:
+                            tail = ""
+                        extra = "<h2>Log server gần nhất</h2><pre>%s</pre>" % esc(redact_secret_text(tail))
+                        self.send_html(result_page("Lưu & Áp dụng", True, lines, extra))
                 except SaveError as e:
-                    self.send_html(result_page("Lưu thất bại", False, [str(e)]))
+                    msg = redact_secret_text(str(e))
+                    oplog("SAVE FAIL: " + msg)
+                    if wants_json:
+                        self.send_json({"ok": False, "error": msg}, status=400)
+                    else:
+                        self.send_html(result_page("Lưu thất bại", False, [msg]), status=400)
+                except Exception as e:
+                    msg = redact_secret_text(str(e))
+                    oplog("SAVE ERROR: " + msg)
+                    if wants_json:
+                        self.send_json({"ok": False, "error": "Lỗi không mong muốn: " + msg}, status=500)
+                    else:
+                        self.send_html(result_page("Lỗi không mong muốn", False, [msg]), status=500)
+            return
+        if path == "/restart":
+            with SAVE_LOCK:
+                try:
+                    if DRY_RUN:
+                        self.send_html(result_page("DRY-RUN Restart", True, ["DRY-RUN: bỏ qua docker restart."]))
+                        return
+                    rc, _, err = run_cmd(["docker", "restart", CONTAINER], timeout=120)
+                    if rc != 0 or not wait_ota_ok(60):
+                        raise SaveError("Restart thất bại: %s" % ((err or "OTA timeout").strip()[:200]))
+                    oplog("MANUAL RESTART ok")
+                    self.send_html(result_page("Khởi động lại server", True, ["Đã restart container và kiểm tra OTA khỏe."]))
+                except SaveError as e:
+                    self.send_html(result_page("Restart thất bại", False, [str(e)]))
                 except Exception as e:
                     self.send_html(result_page("Lỗi không mong muốn", False, [str(e)]), status=500)
             return
@@ -2124,7 +3383,47 @@ class Handler(BaseHTTPRequestHandler):
             oplog("LIBRARY delete: %s" % form.get("id", ""))
             self.redirect("/library")
             return
+        if path == "/library/source/add":
+            form = self.read_form()
+            name = form.get("name", "").strip()
+            url = form.get("url", "").strip()
+            if not name or not (url.startswith("http://") or url.startswith("https://")):
+                self.send_html(result_page("Thiếu thông tin nguồn", False, ["Cần tên nguồn và URL bắt đầu bằng http:// hoặc https://"]))
+                return
+            src_add(name, url, form.get("kind", "khac"), form.get("note", ""))
+            oplog("LIBRARY source add: %s %s" % (name, url))
+            self.redirect("/library?tab=4")
+            return
+        if path == "/library/source/delete":
+            form = self.read_form()
+            src_save([s for s in src_load() if s.get("id") != form.get("id", "")])
+            oplog("LIBRARY source delete: %s" % form.get("id", ""))
+            self.redirect("/library?tab=4")
+            return
 
+        if path == "/library/mp3/url":
+            form = self.read_form()
+            url = form.get("url", "").strip()
+            if not (url.startswith("http://") or url.startswith("https://")):
+                self.send_json({"ok": False, "error": "URL khong hop le."})
+                return
+            try:
+                ftitle, text = lib_fetch_url(url)
+            except Exception as e:
+                self.send_json({"ok": False, "error": "Khong tai duoc URL: %s" % e})
+                return
+            text = (text or "").strip()
+            if len(text) < 100:
+                self.send_json({"ok": False, "error": "Trang trich duoc qua it noi dung (%d ky tu)." % len(text)})
+                return
+            title = form.get("title", "").strip() or ftitle or url
+            job_id = "mp3-" + secrets.token_hex(4)
+            with MP3_LOCK:
+                MP3_JOBS[job_id] = {"state": "running", "done": 0, "total": 0, "file": "", "error": ""}
+            threading.Thread(target=_mp3_run, args=(job_id, title, text[:LIB_MAX_CHARS], form.get("provider", "").strip(), form.get("voice", "").strip(), form.get("speed", "").strip()), daemon=True).start()
+            oplog("LIBRARY mp3 url start: %s (%d ky tu) %s" % (title or job_id, len(text), url))
+            self.send_json({"ok": True, "job": job_id, "title": title, "chars": len(text)})
+            return
         if path == "/library/mp3":
             form = self.read_form()
             content = form.get("content", "").strip()
@@ -2164,12 +3463,30 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/library/mp3/delete":
             form = self.read_form()
-            name = os.path.basename(form.get("name", ""))
-            fp = os.path.join(MP3_DIR, name)
-            if name.endswith(".mp3") and os.path.exists(fp):
-                os.unlink(fp)
-                oplog("LIBRARY mp3 delete: %s" % name)
-            self.send_json({"ok": True})
+            raw = form.get("names", "") or form.get("name", "")
+            removed = []
+            for part in re.split(r"[\n,]+", raw):
+                name = os.path.basename(part.strip())
+                if not name.endswith(AUDIO_EXPORT_EXTS):
+                    continue
+                fp = os.path.join(MP3_DIR, name)
+                if os.path.exists(fp):
+                    try:
+                        os.unlink(fp)
+                        tx = os.path.join(MP3_DIR, name[:-4] + ".txt")
+                        if os.path.exists(tx):
+                            os.unlink(tx)
+                        cmp3 = os.path.join(MP3_CACHE_DIR,
+                                            name[:-4] + ".mp3")
+                        if os.path.exists(cmp3):
+                            os.unlink(cmp3)
+                        removed.append(name)
+                    except OSError:
+                        pass
+            if removed:
+                oplog("LIBRARY mp3 delete: %d file (%s)" % (
+                    len(removed), ", ".join(removed[:5])))
+            self.send_json({"ok": True, "removed": removed})
             return
         if path == "/library/render":
             form = self.read_form()
@@ -2191,6 +3508,8 @@ def main():
     except Exception as e:
         print("Không đọc được auth file %s: %s" % (AUTH_FILE, e), flush=True)
         sys.exit(1)
+    _mp3_state_load()
+    threading.Thread(target=_mp3_sweeper, daemon=True).start()
     server = ThreadingHTTPServer((BIND_HOST, PORT), Handler)
     print("Xiaozhi panel listening on %s:%d (config=%s, dry_run=%s)" % (BIND_HOST, PORT, CONFIG_PATH, DRY_RUN), flush=True)
     oplog("PANEL start bind=%s:%d config=%s dry_run=%s" % (BIND_HOST, PORT, CONFIG_PATH, DRY_RUN))

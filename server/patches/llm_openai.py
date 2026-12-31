@@ -68,8 +68,8 @@ class LLMProvider(LLMProviderBase):
             # 兼容旧的单一超时配置（整数或浮点数）
             custom_timeout = httpx.Timeout(timeout_config)
         else:
-            # 未配置或配置无效，使用默认值
-            custom_timeout = httpx.Timeout(300)
+            # Avoid 300s hang on stalled upstream routes while still allowing long replies
+            custom_timeout = httpx.Timeout(pool=2.0, connect=3.0, write=5.0, read=25.0)
 
         param_defaults = {
             "max_tokens": int,
@@ -106,11 +106,60 @@ class LLMProvider(LLMProviderBase):
                 msg["content"] = ""
         return dialogue
 
+    def _is_reasoning_no_temp_model(self) -> bool:
+        m = (self.model_name or "").lower()
+        base = m.split("/", 1)[-1]
+        return base.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
+
+    def _is_openai_official(self) -> bool:
+        return (urlparse(self.base_url or "").hostname or "").lower() == "api.openai.com"
+
+    def _prepare_request_params(self, request_params):
+        """Normalize params for official OpenAI Chat Completions streaming.
+
+        GPT-6 Luna: no temperature/top_p/frequency_penalty/thinking;
+        max_tokens becomes max_completion_tokens; reasoning_effort=none
+        for lowest voice latency. Gemini/9Router params stay unchanged.
+        """
+        if self._is_openai_official() or (self.model_name or "").lower() == "gpt-6-luna":
+            for k in ("temperature", "top_p", "frequency_penalty", "thinking"):
+                request_params.pop(k, None)
+            if request_params.get("max_tokens") is not None:
+                request_params["max_completion_tokens"] = request_params.pop("max_tokens")
+            request_params["reasoning_effort"] = "none"
+            extra = request_params.get("extra_body") or {}
+            extra.pop("thinking", None)
+            extra.pop("messages", None)
+            if extra:
+                request_params["extra_body"] = extra
+            else:
+                request_params.pop("extra_body", None)
+            # Strip Gemini thought_signature extras OpenAI would reject.
+            clean = []
+            for msg in request_params.get("messages") or []:
+                if isinstance(msg, dict) and msg.get("tool_calls"):
+                    msg = dict(msg)
+                    msg["tool_calls"] = [
+                        {k: v for k, v in tc.items() if k != "extra_content"} if isinstance(tc, dict) else tc
+                        for tc in msg["tool_calls"]
+                    ]
+                clean.append(msg)
+            request_params["messages"] = clean
+        return request_params
+
     def _apply_thinking_disabled(self, request_params: dict):
         """思考模式控制: 实例配置(thinking)优先, 否则按域名默认表"""
+        if self._is_reasoning_no_temp_model():
+            # OpenAI gpt-5 / o-series rejects temperature and thinking payload params
+            request_params.pop("temperature", None)
+            return
         mode = getattr(self, "thinking_mode", "")
         if mode in ("keep", "passthrough", "default"):
             # 不干预: 既不发 thinking 参数也不查域名表(适用于强制思考/拒绝该参数的模型, 如 MaaS glm-5.3)
+            return
+        if mode == "minimal":
+            request_params.setdefault("extra_body", {}).update({"reasoning_effort": "minimal"})
+            logger.bind(tag=TAG).info("思考强度=minimal: reasoning_effort 已设置(实例配置)")
             return
         if mode in ("off", "disabled", "none", "disable"):
             request_params.setdefault("extra_body", {}).update({"thinking": {"type": "disabled"}})
@@ -165,6 +214,7 @@ class LLMProvider(LLMProviderBase):
         if _dialogue_has_tool_signature(dialogue):
             request_params.setdefault("extra_body", {})["messages"] = dialogue
 
+        self._prepare_request_params(request_params)
         responses = self.client.chat.completions.create(**request_params)
 
         is_active = True
@@ -216,6 +266,7 @@ class LLMProvider(LLMProviderBase):
         if _dialogue_has_tool_signature(dialogue):
             request_params.setdefault("extra_body", {})["messages"] = dialogue
 
+        self._prepare_request_params(request_params)
         stream = self.client.chat.completions.create(**request_params)
 
         try:

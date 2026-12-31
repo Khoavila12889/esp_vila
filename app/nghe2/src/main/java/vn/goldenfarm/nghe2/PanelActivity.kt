@@ -23,13 +23,17 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.AdapterView
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
@@ -138,7 +142,7 @@ class PanelApi(var base: String) {
     }
 
     fun authed(): Boolean = try {
-        get("/").code == 200
+        get("/admin").code == 200
     } catch (e: Exception) {
         false
     }
@@ -156,9 +160,36 @@ fun unesc(s: String): String {
     return out.replace("&amp;", "&")
 }
 
-fun stripTags(s: String): String = unesc(
-    s.replace(Regex("<[^>]+>"), " ")
-).replace(Regex("\\s+"), " ").trim()
+fun stripTags(s: String): String {
+    var out = s
+    // Never surface CSS/JS/head content as an error message.
+    for (tag in listOf("style", "script", "head", "title")) {
+        out = out.replace(Regex("(?is)<$tag\\b[^>]*>.*?</$tag>"), " ")
+    }
+    return unesc(out.replace(Regex("<[^>]+>"), " "))
+        .replace(Regex("\\s+"), " ").trim()
+}
+
+fun panelResultText(body: String): String {
+    val trimmed = body.trim()
+    if (trimmed.startsWith("{")) {
+        try {
+            val j = org.json.JSONObject(trimmed)
+            j.optString("error").takeIf { it.isNotBlank() }?.let { return it }
+            val lines = j.optJSONArray("lines")
+            if (lines != null && lines.length() > 0) {
+                return (0 until lines.length()).joinToString("\n") { lines.optString(it) }
+            }
+        } catch (_: Exception) { }
+    }
+    val marked = Regex("(?is)data-panel-result=['\"][^'\"]+['\"][^>]*>(.*?)</div>").find(body)?.groupValues?.get(1)
+    if (marked != null) {
+        val items = Regex("(?is)<li>(.*?)</li>").findAll(marked).map { stripTags(it.groupValues[1]) }.filter { it.isNotBlank() }.toList()
+        if (items.isNotEmpty()) return items.joinToString("\n")
+        stripTags(marked).takeIf { it.isNotBlank() }?.let { return it }
+    }
+    return stripTags(body).take(600)
+}
 
 class Field(val name: String) {
     var value: String = ""                 // text/hidden/textarea/password
@@ -329,6 +360,7 @@ class PanelActivity : Activity() {
     private lateinit var tabBar: LinearLayout
     private var tabButtons: List<Button> = emptyList()
     private var currentTab = 0
+    private var pendingTab = 0
 
     // Van ban nhan qua Chia se / PROCESS_TEXT tu app khac (web, Zalo...)
     // — duong dua chu vao app KHONG qua clipboard, vi HyperOS chan app
@@ -359,18 +391,15 @@ class PanelActivity : Activity() {
         val base = prefs.getString("base_url", "http://13.238.115.254:18090")!!
         api = PanelApi(base)
         api.cookie = prefs.getString("cookie", "") ?: ""
-        showLoading("Đang kiểm tra đăng nhập…")
-        bg {
-            val ok = api.cookie.isNotEmpty() && api.authed()
-            runUi { if (ok) showTabs() else showLogin(null) }
-        }
+        // Tab Giong mo khong mat khau; cac tab quan tri moi can dang nhap.
+        showTabs(if (pendingImport != null) 4 else 0)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleImportIntent(intent)
         if (pendingImport != null && ::content.isInitialized) {
-            selectTab(3)
+            selectTab(4)
         }
     }
 
@@ -597,9 +626,9 @@ class PanelActivity : Activity() {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(dp(22), dp(30), dp(22), dp(22))
-        col.addView(smallButton("← Quay lại Nghe2") { finish() })
+        col.addView(smallButton("← Giọng nói (không mật khẩu)") { showTabs(0) })
         col.addView(label("🐮 Nghé Panel", 24f, PanelTh.TEXT, true))
-        col.addView(label("Trong Nghe2 v2.0.0 — quản trị bot Xiaozhi", 13f, PanelTh.MUTED))
+        col.addView(label("Quản trị bot Xiaozhi — chỉ khu vực này cần mật khẩu", 13f, PanelTh.MUTED))
         col.addView(fieldLabel("Địa chỉ panel"))
         val urlIn = input("", api.base)
         col.addView(urlIn)
@@ -629,7 +658,7 @@ class PanelActivity : Activity() {
                     runUi {
                         if (err == null) {
                             savePrefs()
-                            showTabs()
+                            showTabs(pendingTab)
                         } else {
                             showLogin(err)
                         }
@@ -643,7 +672,7 @@ class PanelActivity : Activity() {
     }
 
     // ------------------------------------------------------------ tabs
-    private fun showTabs() {
+    private fun showTabs(initial: Int = 0) {
         val root = rootLayout()
         // Thanh dau trang: quay lai Nghe2 + tieu de khu vuc Panel.
         val header = LinearLayout(this)
@@ -664,15 +693,16 @@ class PanelActivity : Activity() {
         tabBar.orientation = LinearLayout.HORIZONTAL
         tabBar.setBackgroundColor(0xCC0B1226.toInt())
         tabBar.setPadding(dp(6), dp(6), dp(6), dp(8))
-        val names = listOf("Trạng thái", "Cài đặt", "Thư viện", "Tạo MP3")
+        val names = listOf("Giọng", "Trạng thái", "Cài đặt", "Thư viện", "Tạo MP3")
         val icons = listOf(
-            R.drawable.ic_tab_status, R.drawable.ic_tab_settings,
-            R.drawable.ic_tab_library, R.drawable.ic_tab_mp3
+            R.drawable.ic_tab_voice, R.drawable.ic_tab_status,
+            R.drawable.ic_tab_settings, R.drawable.ic_tab_library,
+            R.drawable.ic_tab_mp3
         )
         tabButtons = names.mapIndexed { i, name ->
             val b = Button(this)
             b.text = name
-            b.textSize = 12.5f
+            b.textSize = 11.5f
             b.isAllCaps = false
             try {
                 val d = resources.getDrawable(icons[i], theme)
@@ -685,11 +715,15 @@ class PanelActivity : Activity() {
         }
         root.addView(tabBar)
         setContentView(root)
-        selectTab(0)
-        if (pendingImport != null) selectTab(3)
+        selectTab(if (pendingImport != null) 4 else initial)
     }
 
     private fun selectTab(i: Int) {
+        if (i > 0 && api.cookie.isEmpty()) {
+            pendingTab = i
+            showLogin(null)
+            return
+        }
         currentTab = i
         pollToken++
         stopPlayer()
@@ -703,10 +737,11 @@ class PanelActivity : Activity() {
             }
         }
         when (i) {
-            0 -> showStatus()
-            1 -> showSettings()
-            2 -> showLibrary()
-            3 -> showMp3()
+            0 -> showVoice()
+            1 -> showStatus()
+            2 -> showSettings()
+            3 -> showLibrary()
+            4 -> showMp3()
         }
     }
 
@@ -714,6 +749,178 @@ class PanelActivity : Activity() {
         content.removeAllViews()
         content.addView(view, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+
+    // ------------------------------------------------------------ voice tab (no password)
+    data class VoiceProvider(val name: String, val label: String, val desc: String,
+                             val voice: String, val voices: List<String>, val speed: Double)
+
+    private fun showVoice() {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.addView(label("🎙 Giọng nói Nghé", 20f, PanelTh.TEXT, true))
+        col.addView(label("Đổi giọng và tốc độ đọc ngay, không cần mật khẩu. Lưu xong áp dụng cho câu tiếp theo.", 13f, PanelTh.MUTED))
+        val holder = LinearLayout(this)
+        holder.orientation = LinearLayout.VERTICAL
+        holder.addView(label("Đang tải giọng…", 13f, PanelTh.MUTED))
+        col.addView(holder)
+        setContent(scrollOf(col))
+        bg {
+            val r = try { api.get("/") } catch (e: Exception) { null }
+            runUi {
+                holder.removeAllViews()
+                if (r == null || r.code != 200) {
+                    holder.addView(label("Không nối được máy Nghé (AWS). Kiểm tra mạng rồi mở lại tab Giọng.", 13.5f, PanelTh.RED))
+                    return@runUi
+                }
+                val pm = Regex("""const PROVIDERS=(\[.*?\]);""", RegexOption.DOT_MATCHES_ALL).find(r.body)
+                val providers = mutableListOf<VoiceProvider>()
+                if (pm != null) {
+                    try {
+                        val arr = JSONArray(pm.groupValues[1])
+                        for (i in 0 until arr.length()) {
+                            val o = arr.getJSONObject(i)
+                            val vs = o.optJSONArray("voices")
+                            providers.add(VoiceProvider(
+                                o.optString("name"), o.optString("label", o.optString("name")),
+                                o.optString("desc"), o.optString("voice"),
+                                if (vs != null) (0 until vs.length()).map { vs.optString(it) } else emptyList(),
+                                o.optDouble("speed", 1.0)))
+                        }
+                    } catch (e: Exception) { }
+                }
+                if (providers.isEmpty()) {
+                    holder.addView(label("Máy Nghé chưa trả danh sách giọng.", 13.5f, PanelTh.RED))
+                    return@runUi
+                }
+                val currentName = Regex("""value='([^']+)' checked""").find(r.body)?.groupValues?.get(1)
+                    ?: providers[0].name
+                val currentText = Regex("""id='vsCurrent'>([^<]*)<""").find(r.body)?.groupValues?.get(1) ?: ""
+                val cur = label(currentText, 13.5f, PanelTh.GREEN, true)
+                cur.setPadding(0, dp(8), 0, dp(2))
+                holder.addView(cur)
+
+                val card = card()
+                holder.addView(card)
+                card.addView(sectionTitle("1. Máy giọng"))
+                val provOptions = providers.map { it.name to (it.label + if (it.desc.isNotEmpty()) " — " + it.desc else "") }
+                val provSp = spinner(provOptions, currentName)
+                card.addView(provSp)
+                card.addView(sectionTitle("2. Giọng đọc"))
+                val voiceHolder = LinearLayout(this)
+                voiceHolder.orientation = LinearLayout.VERTICAL
+                card.addView(voiceHolder)
+                var voiceSp: Spinner? = null
+                var voiceOptions: List<Pair<String, String>> = emptyList()
+
+                card.addView(sectionTitle("3. Tốc độ đọc"))
+                val speedVal = label("1.00×", 24f, PanelTh.GREEN, true)
+                card.addView(speedVal)
+                val seek = SeekBar(this)
+                seek.max = 100
+                seek.progress = 50
+                card.addView(seek)
+                fun speedNow(): Double = 0.5 + seek.progress / 100.0
+                fun syncSpeed() { speedVal.text = String.format("%.2f×", speedNow()) }
+                seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: SeekBar?, pr: Int, fromUser: Boolean) {
+                        // Buoc 0.05 nhu panel web
+                        val snapped = (pr / 5) * 5
+                        if (snapped != pr) sb?.progress = snapped
+                        syncSpeed()
+                    }
+                    override fun onStartTrackingTouch(sb: SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: SeekBar?) {}
+                })
+                val presetRow = LinearLayout(this)
+                presetRow.orientation = LinearLayout.HORIZONTAL
+                for (v in listOf(0.75, 0.85, 1.0, 1.15, 1.3)) {
+                    val b = smallButton(String.format("%.2f×", v)) {
+                        seek.progress = ((v - 0.5) * 100).toInt(); syncSpeed()
+                    }
+                    presetRow.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                }
+                card.addView(presetRow)
+
+                fun currentProvider(): VoiceProvider =
+                    providers.firstOrNull { it.name == spinnerValue(provSp, provOptions) } ?: providers[0]
+                fun rebuildVoices() {
+                    val p = currentProvider()
+                    voiceHolder.removeAllViews()
+                    voiceOptions = (listOf(p.voice) + p.voices).distinct().filter { it.isNotEmpty() }
+                        .map { it to it }
+                    val vs = spinner(voiceOptions, p.voice)
+                    voiceSp = vs
+                    voiceHolder.addView(vs)
+                    seek.progress = ((p.speed - 0.5) * 100).toInt().coerceIn(0, 100)
+                    syncSpeed()
+                }
+                provSp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                    override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) { rebuildVoices() }
+                    override fun onNothingSelected(parent: AdapterView<*>?) {}
+                }
+                rebuildVoices()
+
+                fun payload(): Map<String, String> = mapOf(
+                    "provider" to currentProvider().name,
+                    "voice" to (voiceSp?.let { spinnerValue(it, voiceOptions) } ?: ""),
+                    "speed" to String.format(java.util.Locale.US, "%.2f", speedNow())
+                )
+                val previewBtn = bigButton("▶ Nghe thử", intArrayOf(PanelTh.BLUE, PanelTh.CYAN)) {
+                    toast("Đang tạo giọng thử…")
+                    val form = payload()
+                    bg {
+                        try {
+                            val conn = URL(api.base + "/voice/preview").openConnection() as HttpURLConnection
+                            conn.requestMethod = "POST"
+                            conn.connectTimeout = 15000
+                            conn.readTimeout = 60000
+                            conn.doOutput = true
+                            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                            val data = form.entries.joinToString("&") {
+                                URLEncoder.encode(it.key, "UTF-8") + "=" + URLEncoder.encode(it.value, "UTF-8")
+                            }
+                            conn.outputStream.use { it.write(data.toByteArray(Charsets.UTF_8)) }
+                            if (conn.responseCode != 200) throw Exception("HTTP ${conn.responseCode}")
+                            val f = File(cacheDir, "voice-preview.wav")
+                            conn.inputStream.use { inp -> FileOutputStream(f).use { inp.copyTo(it) } }
+                            conn.disconnect()
+                            runUi {
+                                stopPlayer()
+                                val mp = MediaPlayer()
+                                player = mp
+                                mp.setDataSource(f.absolutePath)
+                                mp.setOnPreparedListener { it.start() }
+                                mp.setOnCompletionListener { stopPlayer() }
+                                mp.prepareAsync()
+                                toast("Đang nghe thử ${form["voice"]} · ${form["speed"]}× (chưa lưu)")
+                            }
+                        } catch (e: Exception) {
+                            toast("Không nghe thử được: ${e.message}")
+                        }
+                    }
+                }
+                card.addView(previewBtn)
+                val saveBtn = bigButton("Lưu & áp dụng", intArrayOf(PanelTh.GREEN, PanelTh.EMERALD)) {
+                    val form = payload()
+                    bg {
+                        val r2 = try { api.post("/voice/save", form) } catch (e: Exception) { null }
+                        runUi {
+                            val ok = r2 != null && r2.code == 200 &&
+                                try { JSONObject(r2.body).optBoolean("ok") } catch (e: Exception) { false }
+                            if (ok) {
+                                cur.text = "Đang dùng: ${currentProvider().label} · ${form["voice"]} · ${form["speed"]}×"
+                                toast("Đã áp dụng: ${form["voice"]} · ${form["speed"]}×. Câu tiếp theo Nghé dùng giọng này.")
+                            } else {
+                                toast("Lưu thất bại (HTTP ${r2?.code ?: 0}). Thử lại sau ít phút.")
+                            }
+                        }
+                    }
+                }
+                card.addView(saveBtn)
+            }
+        }
     }
 
     // ------------------------------------------------------------ status tab
@@ -733,7 +940,7 @@ class PanelActivity : Activity() {
             bg { try { api.get("/logout") } catch (e: Exception) { } }
             api.cookie = ""
             savePrefs()
-            showLogin(null)
+            showTabs(0)
         }
         row.addView(refresh, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(logs, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -742,7 +949,7 @@ class PanelActivity : Activity() {
         setContent(scrollOf(col))
 
         bg {
-            val r = try { api.get("/") } catch (e: Exception) { null }
+            val r = try { api.get("/admin") } catch (e: Exception) { null }
             runUi {
                 holder.removeAllViews()
                 if (r == null) {
@@ -843,7 +1050,7 @@ class PanelActivity : Activity() {
         col.addView(holder)
         setContent(scrollOf(col))
         bg {
-            val r = try { api.get("/") } catch (e: Exception) { null }
+            val r = try { api.get("/admin") } catch (e: Exception) { null }
             runUi {
                 holder.removeAllViews()
                 if (r == null || r.code != 200) {
@@ -939,11 +1146,20 @@ class PanelActivity : Activity() {
         if (model.get("llm_model") != null) {
             val llmCard = moduleCard()
             llmCard.addView(sectionTitle("🧠 Bộ não (LLM)"))
+            // Preset la nguon su that: chon OpenAI GPT-6 Luna thi panel tu doi
+            // du model+base+key rieng. Thieu truong nay app gui ngam preset cu
+            // va key OpenAI bi ghi de vao cau hinh Gemini (31/12/2026).
+            regSpinner(llmCard, "llm_preset", "Preset LLM (đang dùng hiện ở lựa chọn đầu)")
+            // [2.1.3] Ba o key rieng tung nha + panel tu nhan dien loai
+            // key theo dinh dang: nhap key vao o nao cung tu keo dung
+            // preset/model/route, khong lech duong nhu 31/12/2026.
+            regText(llmCard, "llm_gemini_pro_apikey", "Gemini cá nhân API key riêng (AQ.…/AIza…; để trống = dùng key đã lưu)", "", password = true)
+            regText(llmCard, "llm_openai_apikey", "OpenAI API key riêng (chỉ khi chọn Luna; để trống = dùng key đã lưu)", "", password = true)
             regSpinner(llmCard, "llm_model", "Model LLM")
             regText(llmCard, "llm_model_custom", "hoặc model LLM khác", "")
             regSpinner(llmCard, "llm_base_url", "base_url (route)")
             regText(llmCard, "llm_base_url_custom", "hoặc base_url khác", "")
-            regText(llmCard, "llm_apikey", "Thay API key LLM (để trống = giữ nguyên)", "", password = true)
+            regText(llmCard, "llm_apikey", "API key 9Router riêng (sk-… ngắn; để trống = giữ nguyên)", "", password = true)
         } else {
             holder.addView(label("🧠 LLM không phải loại openai — panel chỉ hiển thị, xem ở tab Trạng thái.", 13f, PanelTh.MUTED))
         }
@@ -1024,18 +1240,17 @@ class PanelActivity : Activity() {
         showLoading("Đang lưu & khởi động lại server…")
         bg {
             val r = try {
-                api.post("/save", payload, readMs = 150000)
+                api.post("/save", payload + ("api" to "1"), readMs = 150000)
             } catch (e: Exception) {
                 null
             }
             runUi {
-                showTabs()
+                showTabs(2)
                 selectTab(1)
                 when {
                     r == null -> toast("Không nối được panel khi lưu.")
                     r.body.contains("Đã lưu và áp dụng xong") -> {
-                        val lines = Regex("""<li>(.*?)</li>""", RegexOption.DOT_MATCHES_ALL)
-                            .findAll(r.body).map { stripTags(it.groupValues[1]) }.toList()
+                        val lines = listOf(panelResultText(r.body))
                         AlertDialog.Builder(this@PanelActivity)
                             .setTitle("✅ Đã lưu & áp dụng")
                             .setMessage(lines.joinToString("\n").ifEmpty { "Đã lưu xong." })
@@ -1043,7 +1258,7 @@ class PanelActivity : Activity() {
                             .show()
                     }
                     else -> {
-                        val text = stripTags(r.body).take(600)
+                        val text = panelResultText(r.body)
                         AlertDialog.Builder(this@PanelActivity)
                             .setTitle("Lưu thất bại")
                             .setMessage(text)
@@ -1249,7 +1464,7 @@ class PanelActivity : Activity() {
 
     private fun pollRender(it: LibItem, btn: Button, token: Int) {
         ui.postDelayed({
-            if (token != pollToken || currentTab != 2) return@postDelayed
+            if (token != pollToken || currentTab != 3) return@postDelayed
             bg {
                 val st = try {
                     val r = api.get("/library/render/status?item=${it.id}")
@@ -1576,7 +1791,7 @@ class PanelActivity : Activity() {
         val token = ++pollToken
         fun step() {
             ui.postDelayed({
-                if (token != pollToken || currentTab != 3 || streamJob != job) return@postDelayed
+                if (token != pollToken || currentTab != 4 || streamJob != job) return@postDelayed
                 bg {
                     val st = try {
                         val r = api.get("/library/mp3/parts?job=$job")
@@ -1688,7 +1903,8 @@ class PanelActivity : Activity() {
                     val arr = JSONObject(r.body).optJSONArray("files")
                     (0 until (arr?.length() ?: 0)).map { i ->
                         val o = arr!!.getJSONObject(i)
-                        o.optString("name") to o.optInt("size_kb")
+                        Triple(o.optString("name"), o.optInt("size_kb"),
+                               o.optString("created"))
                     }
                 } catch (e: Exception) {
                     emptyList()
@@ -1696,17 +1912,19 @@ class PanelActivity : Activity() {
                 if (files.isEmpty()) {
                     box.addView(label("Chưa có file MP3 nào.", 13f, PanelTh.MUTED))
                 }
-                for ((name, kb) in files) {
-                    box.addView(mp3Row(name, kb))
+                for ((name, kb, created) in files) {
+                    box.addView(mp3Row(name, kb, created))
                 }
             }
         }
     }
 
-    private fun mp3Row(name: String, kb: Int): LinearLayout {
+    private fun mp3Row(name: String, kb: Int, created: String = ""): LinearLayout {
         val c = card()
         c.addView(label(name, 13.5f, PanelTh.TEXT, true))
-        c.addView(label("$kb KB", 11.5f, PanelTh.MUTED))
+        c.addView(label(
+            if (created.isNotEmpty()) "$kb KB • Tạo lúc $created" else "$kb KB",
+            11.5f, PanelTh.MUTED))
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
         val playBtn = smallButton("▶ Nghe") { }
@@ -1722,15 +1940,19 @@ class PanelActivity : Activity() {
         }
         val dlBtn = smallButton("⬇ Tải") {
             try {
+                // Server tra ban .mp3 khi tai ve (nghe truc tiep van la
+                // .ogg) — luu dung ten .mp3 trong thu muc Download
+                val dlName = if (name.endsWith(".ogg"))
+                    name.dropLast(4) + ".mp3" else name
                 val req = DownloadManager.Request(
                     Uri.parse("${api.base}/library/mp3/file?name=${URLEncoder.encode(name, "UTF-8")}")
                 )
                 req.addRequestHeader("Cookie", api.cookie)
-                req.setTitle(name)
+                req.setTitle(dlName)
                 req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, dlName)
                 (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
-                toast("Đang tải $name về thư mục Download")
+                toast("Đang tải $dlName về thư mục Download")
             } catch (e: Exception) {
                 toast("Tải thất bại: ${e.message}")
             }
